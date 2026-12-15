@@ -697,7 +697,7 @@ function nodeMenu(ev, n) {
   if (n.kind === "session") {
     const s = n.s;
     items.push({ label: "Raise its terminal", run: () => raise(s.addr), disabled: !TOKEN || !s.pane,
-      hint: !TOKEN ? "read-only monitor" : !s.pane ? "no tmux pane" : "select the tmux pane and bring its terminal window to the front" });
+      hint: !TOKEN ? "read-only monitor" : !s.pane ? "no tmux pane" : "select the tmux pane, focus its terminal window and move the mouse onto it" });
     items.push({ label: "Show its messages", run: () => select({ kind: "session", addr: s.addr }) });
     items.push("-");
     items.push({ label: "Copy address", run: () => copy(s.addr) });
@@ -908,7 +908,7 @@ function renderSelection(v) {
       const kv = (k, val) => val ? `<dt>${k}</dt><dd>${val}</dd>` : "";
       html = `<h3 style="color:${STATUS_COLOR[s.status]}">Session · ${esc(s.status)}</h3><div class="row"><b>${esc(s.title || s.name)}</b><button data-close title="Esc">✕</button></div>
         <dl class="kv">${kv("address", `<span class="mono">${esc(s.addr)}</span>`)}${kv("harness", esc(s.harness))}${kv("pane", s.pane ? `<span class="mono">${esc(s.pane)}</span>` : "")}${kv("role", esc(s.role))}${kv("focus", esc(s.focus))}${kv("helper of", s.owner ? `<span class="mono">${esc(s.owner)}</span>` : "")}${kv("unread", s.unread ? String(s.unread) : "")}</dl>
-        <div class="actions">${TOKEN && s.pane ? `<button data-raise="${esc(s.addr)}" title="select the tmux pane and bring its terminal window to the front">raise terminal</button>` : ""}
+        <div class="actions">${TOKEN && s.pane ? `<button data-raise="${esc(s.addr)}" title="select the tmux pane, focus its terminal window and move the mouse onto it">raise terminal</button>` : ""}
         ${s.owner ? btn("end helper", { kind: "end", addr: s.addr }, { danger: true, confirm: "confirm end" }) : ""}
         ${btn("forget", { kind: "forget", addr: s.addr }, { danger: true, confirm: "confirm forget" })}</div>`;
     }

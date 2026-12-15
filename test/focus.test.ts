@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { titleNames, focusPane } from "../src/focus.ts";
+import { awesomeLua, titleNames, focusPane } from "../src/focus.ts";
 import { hasTmux, sessionClients } from "../src/tmux.ts";
 
 describe("raise: window title matching", () => {
@@ -11,6 +11,17 @@ describe("raise: window title matching", () => {
     expect(titleNames("API-Gateway-Services", "API-Gateway-Services")).toBe(true);
     expect(titleNames("host ❐ API-Gateway-Services-2 ● 1", "API-Gateway-Services")).toBe(false);
     expect(titleNames("myAPI ● 1", "API")).toBe(false);
+  });
+});
+
+describe("raise: awesome", () => {
+  test("the Lua names the window by number and moves the pointer only when asked", () => {
+    const lua = awesomeLua("0x034652a9", true);
+    expect(lua).toContain(`c.window == ${0x034652a9}`);
+    expect(lua).toContain("c:jump_to(false)");
+    expect(lua).toContain("mouse.coords");
+    expect(awesomeLua("0x10", false)).not.toContain("mouse.coords");
+    expect(() => awesomeLua("0x1; os.execute('x')", true)).toThrow();
   });
 });
 

@@ -1,6 +1,8 @@
 /**
- * Bring a session to the front: select its tmux pane, then raise the terminal
- * window that shows its tmux session (X11: wmctrl or xdotool).
+ * Bring a session to the front: select its tmux pane, then focus the terminal
+ * window that shows its tmux session and move the mouse onto it (awesome
+ * through awesome-client, other X11 window managers through wmctrl/xdotool;
+ * ABX_RAISE_POINTER=0 or `abx raise --no-pointer` leaves the mouse alone).
  *
  * The window is found from the tmux client attached to the session: the
  * client's ancestors are walked for a WINDOWID (kitty, xterm, alacritty, ...),
@@ -100,12 +102,54 @@ export function findWindow(clientPid: number, session: string): string | null {
   return named.length === 1 ? named[0]!.id : null;
 }
 
-function activate(id: string): boolean {
-  if (have("wmctrl") && sh(["wmctrl", "-i", "-a", id]).ok) return true;
-  return have("xdotool") && sh(["xdotool", "windowactivate", String(Number(id))]).ok;
+/** Lua for awesome: switch to the client's tag, focus and raise it, optionally move the pointer onto it. */
+export function awesomeLua(id: string, pointer: boolean): string {
+  const win = Number(id); // a number, never text from outside
+  if (!Number.isSafeInteger(win)) throw new Error(`bad window id ${id}`);
+  return [
+    `for _, c in ipairs(client.get()) do`,
+    `  if c.window == ${win} then`,
+    `    c.minimized = false`,
+    `    c:jump_to(false)`,
+    pointer ? `    local g = c:geometry(); mouse.coords({ x = g.x + math.floor(g.width / 2), y = g.y + math.floor(g.height / 2) }, true)` : "",
+    `    return "abx-ok"`,
+    `  end`,
+    `end`,
+    `return "abx-none"`,
+  ].filter(Boolean).join("\n");
 }
 
-export function focusPane(ref: PaneRef): FocusResult {
+function awesomeRunning(): boolean {
+  return (process.env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().includes("awesome") || sh(["pgrep", "-x", "awesome"]).ok;
+}
+
+/**
+ * Bring a window to the front and give it the keyboard focus, on the window
+ * manager we find: awesome (its tag is switched to), else any EWMH window
+ * manager through wmctrl/xdotool. With pointer, the mouse moves to the
+ * window's centre, so focus-follows-mouse setups keep the focus there.
+ */
+export function activateWindow(id: string, pointer: boolean): { ok: boolean; via: string } {
+  if (awesomeRunning() && have("awesome-client")) {
+    const r = Bun.spawnSync(["awesome-client"], { stdin: new TextEncoder().encode(awesomeLua(id, pointer)), stdout: "pipe", stderr: "pipe", timeout: 3000 });
+    if (r.exitCode === 0 && r.stdout.toString().includes("abx-ok")) return { ok: true, via: "awesome" };
+  }
+  let ok = false, via = "";
+  if (have("wmctrl") && sh(["wmctrl", "-i", "-a", id]).ok) { ok = true; via = "wmctrl"; }
+  if (have("xdotool")) {
+    const dec = String(Number(id));
+    if (!ok && sh(["xdotool", "windowactivate", "--sync", dec]).ok) { ok = true; via = "xdotool"; }
+    if (ok) sh(["xdotool", "windowfocus", dec]);
+    if (ok && pointer) {
+      const g = Object.fromEntries(sh(["xdotool", "getwindowgeometry", "--shell", dec]).out.split("\n").filter((l) => l.includes("=")).map((l) => l.split("=") as [string, string]));
+      const x = Number(g.X) + Math.floor(Number(g.WIDTH) / 2), y = Number(g.Y) + Math.floor(Number(g.HEIGHT) / 2);
+      if (Number.isFinite(x) && Number.isFinite(y)) sh(["xdotool", "mousemove", String(x), String(y)]);
+    }
+  }
+  return { ok, via };
+}
+
+export function focusPane(ref: PaneRef, opts: { pointer?: boolean } = {}): FocusResult {
   const info = paneInfo(ref);
   if (!info) return { ok: false, note: `pane ${ref.pane} no longer exists` };
   selectPane(ref);
@@ -125,17 +169,18 @@ export function focusPane(ref: PaneRef): FocusResult {
   }
   const win = findWindow(c.pid, session);
   if (!win) return { ok: false, tmux_session: session, note: `selected the pane; found no window for tmux session "${session}" (install wmctrl, or turn on tmux set-titles)` };
-  const ok = activate(win);
-  return { ok, tmux_session: session, window: win, note: ok ? `raised the window of tmux session "${session}"` : `found window ${win} but could not raise it` };
+  const pointer = opts.pointer ?? process.env.ABX_RAISE_POINTER !== "0";
+  const { ok, via } = activateWindow(win, pointer);
+  return { ok, tmux_session: session, window: win, note: ok ? `focused the window of tmux session "${session}" (${via}${pointer ? ", pointer moved" : ""})` : `found window ${win} but could not raise it` };
 }
 
 /** Raise a session by address (or a unique session name): `abx raise` and the web monitor. */
-export async function raiseSession(p: Paths, addr: string): Promise<FocusResult & { addr?: string }> {
+export async function raiseSession(p: Paths, addr: string, opts: { pointer?: boolean } = {}): Promise<FocusResult & { addr?: string }> {
   const v = await api<{ sessions: { addr: string; name: string; pane?: string | null; tmux?: string | null }[] }>(p, "/graph");
   const exact = v.sessions.find((s) => s.addr === addr);
   const byName = v.sessions.filter((s) => s.name === addr || s.addr.endsWith("/" + addr));
   const s = exact ?? (byName.length === 1 ? byName[0] : undefined);
   if (!s) return { ok: false, note: byName.length > 1 ? `"${addr}" is ambiguous: ${byName.map((x) => x.addr).join(", ")}` : `no live session "${addr}"` };
   if (!s.pane) return { ok: false, addr: s.addr, note: `${s.addr} has no tmux pane` };
-  return { ...focusPane({ pane: s.pane, socket: s.tmux ?? null }), addr: s.addr };
+  return { ...focusPane({ pane: s.pane, socket: s.tmux ?? null }, opts), addr: s.addr };
 }

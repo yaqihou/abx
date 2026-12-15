@@ -15,7 +15,7 @@ import { VERSION } from "./version.ts";
 
 const BOOL_FLAGS = new Set([
   "json", "all", "both", "blocking", "follow", "peek", "dry-run", "matrix", "dot", "mermaid", "help", "h",
-  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only",
+  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer",
 ]);
 
 interface Args {
@@ -67,7 +67,7 @@ Sessions & messages
   log [--thread T] [--addr A] [-n N] [--follow]
   watch [--interval S]               live dashboard (graph + sessions + recent messages)
   web [--port 7878] [--read-only]    monitor in the browser (127.0.0.1); edit the graph there
-  raise <addr>                       bring a session's terminal to the front (tmux pane + X11 window)
+  raise <addr> [--no-pointer]        focus a session's terminal window (tmux pane, window, mouse)
   end <addr> [--force]               close a helper session (its owner, the helper itself, or you)
   forget <addr>                      drop a session record
 
@@ -295,7 +295,7 @@ async function main(argv: string[]): Promise<number> {
       await client(p);
       if (!rest[0]) throw new Error("usage: abx raise <project/name>");
       const { raiseSession } = await import("./focus.ts");
-      const r = await raiseSession(p, rest[0]);
+      const r = await raiseSession(p, rest[0], a.flags["no-pointer"] ? { pointer: false } : {});
       out(json, r, () => r.note);
       return r.ok ? 0 : 1;
     }

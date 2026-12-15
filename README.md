@@ -153,7 +153,7 @@ Agents see their part through `abx_peers`: teammates with role, status and focus
 - session cards (the session's own name, address, status) grouped by project, projects in dependency order (upstream ▶ downstream);
 - conversations: **Live** (last 10 minutes and open waits) or **24 h history**; optionally hide quiet sessions;
 - the message list, linked to the graph: hover a message to light up who talked, click a node to filter the list;
-- a right-click menu per node, including **Raise its terminal** (also `abx raise <addr>`): selects the tmux pane and brings its terminal window to the front (X11 with `wmctrl`/`xdotool`; `ABX_FOCUS_CMD` for other setups);
+- a right-click menu per node, including **Raise its terminal** (also `abx raise <addr>`): selects the tmux pane, switches to the terminal window's tag or desktop, focuses it and moves the mouse onto it (awesome through `awesome-client`, other X11 window managers through `wmctrl`/`xdotool`; `--no-pointer` or `ABX_RAISE_POINTER=0` keeps the mouse; `ABX_FOCUS_CMD` for other setups);
 - proposals waiting for you, and recent graph changes; drag a project onto another to relate them.
 
 It binds to loopback only, answers only to `localhost`/`127.0.0.1` host names, and edits need a per-run token embedded in the page.
