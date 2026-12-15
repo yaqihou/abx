@@ -33,6 +33,7 @@ Requirements: Linux, [Bun](https://bun.sh) ≥ 1.3, and tmux for status detectio
 ```bash
 bun install
 bun run build                # -> dist/abx (single binary)
+bun run hooks                # optional: rebuild dist/abx after every commit, pull and rebase
 ln -s "$PWD/dist/abx" ~/.local/bin/abx
 
 abx install claude           # MCP server (user scope) + hooks in ~/.claude/settings.json
@@ -41,6 +42,8 @@ abx doctor                   # check the setup
 ```
 
 Each install is idempotent, backs up every file it edits (`*.abx-backup`), and supports `--dry-run`. `abx uninstall claude|codex` reverts it. You can also skip the build and run from the source tree with `bun src/cli.ts …`; `abx install` records whichever command you used.
+
+With `bun run hooks` (it sets `core.hooksPath` to `.githooks/`), git rebuilds `dist/abx` after each commit, merge, amend or rebase that changed the sources, the embedded user guide or the dependencies. The build replaces the binary atomically, so running sessions keep the old one; restart `abx web` and the daemon (`abx daemon restart`) to use the new one. A failed build only warns and leaves `dist/abx` as it was.
 
 **Push delivery for Claude Code.** For messages to wake an idle Claude Code session by themselves, start it with:
 

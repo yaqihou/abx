@@ -1,0 +1,3 @@
+#!/bin/sh
+# After a pull or merge: rebuild dist/abx if the sources changed.
+"$(git rev-parse --show-toplevel)/scripts/build-dist.sh" ORIG_HEAD || true

@@ -5,7 +5,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit -p . && bunx tsc --noEmit -p src/web/ui",
-    "build": "bun build --compile src/cli.ts --outfile dist/abx",
+    "build": "sh scripts/build-dist.sh",
+    "hooks": "git config core.hooksPath .githooks",
     "abx": "bun src/cli.ts"
   },
   "devDependencies": {

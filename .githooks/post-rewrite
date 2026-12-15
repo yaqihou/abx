@@ -1,0 +1,3 @@
+#!/bin/sh
+# After an amend or a rebase: rebuild dist/abx if the sources changed.
+"$(git rev-parse --show-toplevel)/scripts/build-dist.sh" ORIG_HEAD || true

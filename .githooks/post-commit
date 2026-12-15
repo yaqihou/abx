@@ -1,0 +1,5 @@
+#!/bin/sh
+# Keep dist/abx in step with the code: rebuild after a commit that changed it.
+# A hook after the fact cannot stop the commit; a failed build only warns.
+base=$(git rev-parse -q --verify HEAD~1 2>/dev/null || true)
+"$(git rev-parse --show-toplevel)/scripts/build-dist.sh" "$base" || true
