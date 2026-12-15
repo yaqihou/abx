@@ -85,7 +85,8 @@ document.addEventListener("keydown", (e) => {
     if (state.selected) return select(null);
   }
   const t = e.target as HTMLElement;
-  if (t.closest("input, select, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!document.getElementById("menu")!.hidden) return;
+  if (t.closest("input, select, textarea, button") || e.ctrlKey || e.metaKey || e.altKey) return;
   if (active?.key?.(e)) return;
   const n = Number(e.key);
   if (n >= 1 && n <= VIEWS.length) go(VIEWS[n - 1]!.id);

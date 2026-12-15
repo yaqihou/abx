@@ -219,7 +219,7 @@ function renderScene() {
   const waits = replay ? [] : v.waits;
   for (const wt of waits) {
     const a = seat.get(wt.from), b = seat.get(wt.to);
-    if (a && b) out.push(`<path d="M${a.x},${a.y - 40} Q${(a.x + b.x) / 2},${Math.min(a.y, b.y) - 120} ${b.x},${b.y - 40}" fill="none" stroke="var(--wait)" stroke-width="1.6" stroke-dasharray="4 5" opacity=".7"><title>${esc(`${wt.from} waits on ${wt.to}`)}</title></path>`);
+    if (a && b) out.push(`<path d="M${a.x},${a.y - 40} Q${(a.x + b.x) / 2},${Math.min(a.y, b.y) - 120} ${b.x},${b.y - 40}" fill="none" stroke="var(--wait)" stroke-width="1.6" stroke-dasharray="4 5" opacity=".7"><title>${esc(anonymize ? "waiting" : `${wt.from} waits on ${wt.to}`)}</title></path>`);
   }
   const vb = `-30 -110 ${w + 60} ${h + 150}`;
   if (svgEl.getAttribute("viewBox") !== vb) svgEl.setAttribute("viewBox", vb);
@@ -299,8 +299,9 @@ function animateMessage(m: Message) {
   flyLetter(m, 450);
 }
 
-function loop() {
-  if (!rafOn) return;
+let generation = 0;
+function loop(gen: number) {
+  if (!rafOn || gen !== generation) return;
   const now = performance.now();
   if (replay) stepReplay();
   for (let i = fxs.length - 1; i >= 0; i--) {
@@ -310,7 +311,7 @@ function loop() {
     f.tick(Math.min(1, q));
     if (q >= 1) { f.el.remove(); fxs.splice(i, 1); }
   }
-  requestAnimationFrame(loop);
+  requestAnimationFrame(() => loop(gen));
 }
 
 // ---- replay control ----
@@ -349,8 +350,8 @@ function stepReplay() {
   clockEl.textContent = `▶ ${new Date(r.tc).toLocaleString([], { hour12: false, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })} · ${r.queue.length} to go`;
   const bar = root.querySelector(".replay-bar") as HTMLElement;
   bar.style.width = `${(((r.tc - r.t0) / (r.t1 - r.t0)) * 100).toFixed(1)}%`;
-  if (!r.queue.length && r.tc >= r.t1 - 1000) stopReplay();
-  else if (!r.queue.length && fxs.length === 0) r.tc = Math.max(r.tc, r.t1);
+  // the end: once the last letters have landed
+  if (!r.queue.length && fxs.length === 0) stopReplay();
 }
 
 function syncControls() {
@@ -401,6 +402,7 @@ export const officeView: ViewModule = {
       applyCam();
     }, { passive: false });
     svgEl.addEventListener("pointerdown", (e) => {
+      justPanned = false;
       if (e.button !== 0 || (e.target as Element).closest(".of-person")) return;
       const p = svgPoint(e);
       pan = { x: p.x, y: p.y, cx: cam.x, cy: cam.y };
@@ -436,8 +438,7 @@ export const officeView: ViewModule = {
       if (justPanned) { justPanned = false; return; }
       const p = (e.target as Element).closest<SVGGElement>(".of-person");
       if (p?.dataset.addr && p.dataset.addr !== "human") {
-        const sel = state.selected;
-        return select(sel?.kind === "session" && sel.addr === p.dataset.addr ? null : { kind: "session", addr: p.dataset.addr });
+        return select({ kind: "session", addr: p.dataset.addr });
       }
       if (p?.dataset.addr === "human") return goTab("projects");
       const room = (e.target as Element).closest<SVGGElement>(".of-room");
@@ -466,7 +467,9 @@ export const officeView: ViewModule = {
   show() {
     void loadStatusLog(true);
     state.fresh = [];
-    if (!rafOn) { rafOn = true; requestAnimationFrame(loop); }
+    rafOn = true;
+    const gen = ++generation;
+    requestAnimationFrame(() => loop(gen));
     clockEl.textContent = replay ? clockEl.textContent : `live · ${hhmmss(Date.now())}`;
   },
   hide() { rafOn = false; },

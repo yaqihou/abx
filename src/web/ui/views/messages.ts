@@ -67,10 +67,13 @@ async function showThread(id: string) {
   let msgs = c?.msgs ?? local;
   paintConvo(id, msgs);
   if (!c || c.at < lastLocal) {
+    // remember the attempt even if it fails, so a failing fetch is not repeated every poll
+    threadCache.set(id, { at: lastLocal, msgs });
+    if (threadCache.size > 100) threadCache.delete(threadCache.keys().next().value!);
     try {
       msgs = await loadThread(id);
-      threadCache.set(id, { at: Math.max(lastLocal, msgs[msgs.length - 1]?.created_at ?? 0), msgs });
-      if (current === id) paintConvo(id, msgs);
+      if (msgs.length) threadCache.set(id, { at: Math.max(lastLocal, msgs[msgs.length - 1]?.created_at ?? 0), msgs });
+      if (current === id && msgs.length) paintConvo(id, msgs);
     } catch { /* keep the local part */ }
   }
 }

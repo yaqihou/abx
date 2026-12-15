@@ -67,6 +67,7 @@ describe("web monitor", () => {
     expect((await edit(depend)).status).toBe(403);
     expect((await edit(depend, { "x-abx-token": "nope" })).status).toBe(403);
     expect((await edit(depend, { "x-abx-token": token, origin: "http://evil.example" })).status).toBe(403);
+    expect((await edit(depend, { "x-abx-token": token, origin: "null" })).status).toBe(403);
     expect((await edit(depend, { "x-abx-token": token, origin: base })).status).toBe(200);
     let v: any = await (await fetch(base + "/api/view")).json();
     expect(v.graph.projects.app.upstream).toEqual(["api"]);

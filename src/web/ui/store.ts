@@ -87,11 +87,13 @@ let loadedDay = false;
 
 function mergeMessages(list: Message[]): Message[] {
   const added: Message[] = [];
+  const cutoff = Date.now() - DAY_MS;
   for (const m of list) {
+    // the latest-200 poll can reach past 24 h on a quiet instance: those are not new
+    if (m.created_at < cutoff) continue;
     if (!byId.has(m.id)) added.push(m);
     byId.set(m.id, m);
   }
-  const cutoff = Date.now() - DAY_MS;
   for (const [id, m] of byId) if (m.created_at < cutoff) byId.delete(id);
   state.log = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
   return added;

@@ -129,10 +129,8 @@ export const sessionsView: ViewModule = {
         return render();
       }
       const tr = t.closest<HTMLElement>("tr.row-s");
-      if (tr) {
-        const sel = state.selected;
-        select(sel?.kind === "session" && sel.addr === tr.dataset.addr ? null : { kind: "session", addr: tr.dataset.addr! });
-      }
+      // select (Esc clears): a toggle would undo the first click of a double-click
+      if (tr) select({ kind: "session", addr: tr.dataset.addr! });
     });
     el.addEventListener("dblclick", (e) => {
       const tr = (e.target as HTMLElement).closest<HTMLElement>("tr.row-s");

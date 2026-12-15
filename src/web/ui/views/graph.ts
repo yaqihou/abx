@@ -374,12 +374,13 @@ function fitView() {
   view.k += (k - view.k) * 0.12; view.x += (tx - view.x) * 0.12; view.y += (ty - view.y) * 0.12;
 }
 
-function frame() {
-  if (!running) return;
+let generation = 0;
+function frame(gen: number) {
+  if (!running || gen !== generation) return;
   step();
   if (autoFit) fitView();
   draw();
-  requestAnimationFrame(frame);
+  requestAnimationFrame(() => frame(gen));
 }
 
 // ---- linked highlighting ----
@@ -412,6 +413,7 @@ function applyHighlight() {
 
 // ---- interaction ----
 let drag: any = null;
+let lastTap: { id: string | null; at: number } = { id: null, at: 0 };
 let dropTarget: GNode | null = null;
 const toWorld = (ev: { clientX: number; clientY: number }) => {
   const r = svgEl.getBoundingClientRect();
@@ -524,21 +526,25 @@ function bindPointer() {
     }
     if (!d.moved) {
       const el = d.el as SVGGElement | null;
+      const now = performance.now();
+      if (el && lastTap.id === el.dataset.nid && now - lastTap.at < 400) {
+        lastTap = { id: null, at: 0 };
+        return onDoubleClick(el);
+      }
+      lastTap = { id: el?.dataset.nid ?? null, at: now };
       const sel = state.selected;
       if (el?.dataset.addr) select(sel?.kind === "session" && sel.addr === el.dataset.addr ? null : { kind: "session", addr: el.dataset.addr });
       else if (el?.dataset.proj) select(sel?.kind === "project" && sel.name === el.dataset.proj ? null : { kind: "project", name: el.dataset.proj });
       else if (!el) select(null);
     }
   });
-  svgEl.addEventListener("dblclick", (ev) => {
-    const el = (ev.target as Element).closest<SVGGElement>("[data-nid]");
-    if (!el) return;
+  function onDoubleClick(el: SVGGElement) {
     const n = nodes.get(el.dataset.nid!);
     if (!n) return;
     if (n.kind === "project" && n.collapsed) return toggleCollapse(n.name!, false);
     n.pinned = false;
     alpha = Math.max(alpha, 0.3);
-  });
+  }
   svgEl.addEventListener("wheel", (ev) => {
     ev.preventDefault();
     autoFit = false;
@@ -735,7 +741,9 @@ export const graphView: ViewModule = {
   show() {
     syncToolbar();
     autoFit = true;
-    if (!running) { running = true; requestAnimationFrame(frame); }
+    running = true;
+    const gen = ++generation;
+    requestAnimationFrame(() => frame(gen));
   },
   hide() { running = false; },
   key(e) {

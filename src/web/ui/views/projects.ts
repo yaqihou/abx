@@ -11,6 +11,8 @@ import { describeOp, esc, homeTilde, hhmmss, projOf, setHtml, shortName } from "
 
 let root: HTMLElement;
 let query = "";
+/** The project picked in each card's "add" picker, kept across re-renders. */
+const picks = new Map<string, string>();
 
 /** Messages between two projects in 24 h (either direction). */
 function pairTraffic(): Map<string, number> {
@@ -91,7 +93,15 @@ function render() {
   const ro = readOnly();
   setHtml(root.querySelector(".props")!, props.map((p) => `<div class="proposal"><div><b>${esc(p.from_addr)}</b> proposes: ${esc(describeOp(p.change))} <span class="faint">${hhmmss(p.created_at)}</span></div>
     ${p.reason ? `<div class="dim">${esc(p.reason)}</div>` : ""}<div class="actions">${ro ? `<code>abx project approve ${esc(p.id)}</code>` : `<button data-decide="${esc(p.id)}" data-ok="1">approve</button><button class="danger" data-decide="${esc(p.id)}">reject</button>`}</div></div>`).join(""));
-  setHtml(root.querySelector(".cards")!, shown.map((p) => card(v, p, names)).join("") || `<div class="empty">no projects match</div>`);
+  const cards = root.querySelector(".cards")!;
+  // a picker in use must not be reset under the user's hand
+  if (!(document.activeElement instanceof HTMLSelectElement && cards.contains(document.activeElement))) {
+    setHtml(cards, shown.map((p) => card(v, p, names)).join("") || `<div class="empty">no projects match</div>`);
+    for (const sel of cards.querySelectorAll<HTMLSelectElement>("select[data-target]")) {
+      const want = picks.get(sel.closest<HTMLElement>(".pcard")!.dataset.proj!);
+      if (want && [...sel.options].some((o) => o.value === want)) sel.value = want;
+    }
+  }
   setHtml(root.querySelector(".matrix-box")!, matrix(v, names));
   (root.querySelector(".addproj") as HTMLElement).hidden = ro;
 }
@@ -109,6 +119,10 @@ export const projectsView: ViewModule = {
       <div class="proj-wrap"><div class="cards"></div><div class="matrix-box"></div></div></div>`;
     const input = el.querySelector("input[type=search]") as HTMLInputElement;
     input.addEventListener("input", () => { query = input.value; render(); });
+    el.addEventListener("change", (e) => {
+      const sel = e.target as HTMLElement;
+      if (sel instanceof HTMLSelectElement && sel.dataset.target !== undefined) picks.set(sel.closest<HTMLElement>(".pcard")!.dataset.proj!, sel.value);
+    });
     el.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       const b = t.closest("button");

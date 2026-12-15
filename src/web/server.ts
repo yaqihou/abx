@@ -59,7 +59,13 @@ export async function startWeb(p: Paths, opts: { port: number; host?: string; re
       if (req.method === "POST" && url.pathname === "/api/edit") {
         if (!token) return new Response("read-only", { status: 405 });
         const origin = req.headers.get("origin");
-        if (origin && !hostAllowed(new URL(origin).host)) return new Response("forbidden origin", { status: 403 });
+        if (origin) {
+          let host: string | null = null;
+          try {
+            host = new URL(origin).host;
+          } catch { /* "null" and other opaque origins */ }
+          if (!hostAllowed(host)) return new Response("forbidden origin", { status: 403 });
+        }
         if (req.headers.get("x-abx-token") !== token) return new Response("bad token", { status: 403 });
         try {
           const e: any = await req.json();

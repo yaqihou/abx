@@ -219,7 +219,8 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
           case "GET /audit": {
             const since = url.searchParams.get("since");
             if (since) {
-              const events = (url.searchParams.get("events") ?? "status").split(",").filter(Boolean);
+              const asked = (url.searchParams.get("events") ?? "status").split(",").filter(Boolean);
+              const events = asked.length ? asked : ["status"];
               const rows = broker.store.auditSince(events, Number(since) || 0);
               const limit = Math.min(Number(url.searchParams.get("limit") ?? 5000) || 5000, 20000);
               return json({ audit: rows.slice(-limit) });

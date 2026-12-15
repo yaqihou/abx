@@ -14,7 +14,9 @@ const LABEL_W = 250, LANE_H = 30, HEAD_H = 26, AXIS_H = 28;
 let root: HTMLElement, scrollEl: HTMLElement, tipEl: HTMLElement;
 let endOffset = 0; // ms before now that the right edge shows (0: follow now)
 let onlyActive = true;
-let drag: { x: number; off: number } | null = null;
+let suppressClick = false;
+let drag: { x: number; off: number; moved: boolean } | null = null;
+let hovering = false, pending = false;
 
 interface Lane { addr: string; y: number; s?: Session }
 
@@ -122,7 +124,9 @@ function render() {
     <text x="${(nowX - 4).toFixed(1)}" y="${AXIS_H - 10}" text-anchor="end" style="fill:var(--blocked);font:10px var(--mono)">${endOffset ? "" : "now"}</text>
     ${arrows}
     ${lanes.size ? "" : `<text x="${W / 2}" y="${AXIS_H + 60}" text-anchor="middle" fill="var(--faint)">nothing happened in this window${onlyActive ? " (untick “active only” to see every session)" : ""}</text>`}</svg>`;
-  scrollEl.innerHTML = svg;
+  // while the pointer rests on a message, keep the frame, so its click is not lost to a re-render
+  if (hovering && !drag) pending = true;
+  else { scrollEl.innerHTML = svg; pending = false; }
   (root.querySelector(".tl-range") as HTMLElement).textContent = `${new Date(t0).toLocaleString([], { hour12: false, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} – ${endOffset ? hhmm(t1) : "now"} · ${msgs.length} message(s)`;
   for (const b of root.querySelectorAll<HTMLElement>("[data-span]")) b.setAttribute("aria-pressed", String(Number(b.dataset.span) === span));
   (root.querySelector("[data-now]") as HTMLElement).hidden = !endOffset;
@@ -165,16 +169,17 @@ export const timelineView: ViewModule = {
       const ns = Math.min(24 * 3600e3, Math.max(5 * 60e3, span * Math.exp(e.deltaY * 0.0015)));
       // keep the time under the cursor in place
       const t1 = Date.now() - endOffset, tc = t1 - span * (1 - frac);
-      endOffset = Math.max(0, Date.now() - (tc + ns * (1 - frac)));
+      endOffset = Math.max(0, Math.min(23 * 3600e3, Date.now() - (tc + ns * (1 - frac))));
       state.prefs.timelineSpan = ns;
       render();
     }, { passive: false });
     scrollEl.addEventListener("pointerdown", (e) => {
       if ((e.target as Element).closest(".tl-msg") || e.button !== 0) return;
-      drag = { x: e.clientX, off: endOffset };
+      drag = { x: e.clientX, off: endOffset, moved: false };
     });
     addEventListener("pointermove", (e) => {
-      if (drag) {
+      if (drag && (drag.moved || Math.abs(e.clientX - drag.x) > 4)) {
+        drag.moved = true;
         const plotW = scrollEl.clientWidth - LABEL_W - 20;
         endOffset = Math.max(0, Math.min(23 * 3600e3, drag.off + ((e.clientX - drag.x) / plotW) * state.prefs.timelineSpan));
         render();
@@ -182,14 +187,16 @@ export const timelineView: ViewModule = {
       }
       const g = (e.target as Element).closest?.(".tl-msg") as SVGGElement | null;
       const m = g && root.contains(g) ? msgById(g.dataset.id!) : undefined;
-      if (!m) { tipEl.hidden = true; return; }
+      hovering = !!m;
+      if (!m) { tipEl.hidden = true; if (pending) render(); return; }
       tipEl.innerHTML = messageRow(m);
       tipEl.hidden = false;
       tipEl.style.left = Math.min(e.clientX + 14, innerWidth - 440) + "px";
       tipEl.style.top = Math.min(e.clientY + 14, innerHeight - tipEl.offsetHeight - 10) + "px";
     });
-    addEventListener("pointerup", () => { drag = null; });
+    addEventListener("pointerup", () => { if (drag?.moved) suppressClick = true; drag = null; });
     scrollEl.addEventListener("click", (e) => {
+      if (suppressClick) { suppressClick = false; return; }
       const g = (e.target as Element).closest<SVGGElement>(".tl-msg");
       if (g) {
         const m = msgById(g.dataset.id!);
