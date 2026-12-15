@@ -329,7 +329,7 @@ function updateGraph(v, log) {
     const n = upsertNode(s.addr, "session", { x: (pn?.x ?? 0) + (Math.random() - 0.5) * 80, y: (pn?.y ?? 0) + (Math.random() - 0.5) * 80 });
     n.s = s;
     n.l1 = cut(s.title || s.name, 34);
-    n.l2 = cut([s.title ? s.name : "", s.harness !== "claude-code" ? s.harness : "", s.role ?? ""].filter(Boolean).join(" · "), 40);
+    n.l2 = cut([s.title || !s.pane ? s.name : "", s.harness !== "claude-code" ? s.harness : "", s.role ?? "", s.pane ? "" : "no tmux"].filter(Boolean).join(" · "), 40);
     const w = Math.max(textW(n.l1, F1), n.l2 ? textW(n.l2, F2) : 0);
     n.hw = Math.max(52, w / 2 + 20 + (s.unread ? 10 : 0)); n.hh = n.l2 ? 20 : 13;
   }
@@ -697,7 +697,7 @@ function nodeMenu(ev, n) {
   if (n.kind === "session") {
     const s = n.s;
     items.push({ label: "Raise its terminal", run: () => raise(s.addr), disabled: !TOKEN || !s.pane,
-      hint: !TOKEN ? "read-only monitor" : !s.pane ? "no tmux pane" : "select the tmux pane, focus its terminal window and move the mouse onto it" });
+      hint: !TOKEN ? "read-only monitor" : !s.pane ? "not in tmux (e.g. started over ssh or in a plain terminal): nothing to raise" : "select the tmux pane, focus its terminal window and move the mouse onto it" });
     items.push({ label: "Show its messages", run: () => select({ kind: "session", addr: s.addr }) });
     items.push("-");
     items.push({ label: "Copy address", run: () => copy(s.addr) });
