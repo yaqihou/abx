@@ -148,15 +148,18 @@ Agents see their part through `abx_peers`: teammates with role, status and focus
 
 ### Watching it
 
-`abx web` serves a monitor at `http://127.0.0.1:7878/` (`--port` to change it; `--read-only` for no edits). It shows:
+`abx web` serves a monitor at `http://127.0.0.1:7878/` (`--port` to change it; `--read-only` for no edits). Its tabs (keys 1–6):
 
-- session cards (the session's own name, address, status) grouped by project, projects in dependency order (upstream ▶ downstream);
-- conversations: **Live** (last 10 minutes and open waits) or **24 h history**; optionally hide quiet sessions;
-- the message list, linked to the graph: hover a message to light up who talked, click a node to filter the list;
-- a right-click menu per node, including **Raise its terminal** (also `abx raise <addr>`): selects the tmux pane, switches to the terminal window's tag or desktop, focuses it and moves the mouse onto it (awesome through `awesome-client`, other X11 window managers through `wmctrl`/`xdotool`; `--no-pointer` or `ABX_RAISE_POINTER=0` keeps the mouse; `ABX_FOCUS_CMD` for other setups);
-- proposals waiting for you, and recent graph changes; drag a project onto another to relate them.
+- **Graph**: session cards grouped by project, projects in dependency order; **Live** (who is talking now) or **24 h history**; hide quiet sessions, collapse projects. Hover a message to light up who talked, click a node to filter. Drag a project's **+** onto another to relate them; click an arrow to remove it.
+- **Sessions**: a sortable, searchable table; Enter raises the selected session.
+- **Projects**: proposals to approve, relations as editable cards, and a relation matrix with the traffic between projects.
+- **Messages**: conversations by thread, as a chat.
+- **Timeline**: when each session worked, and every message between them.
+- **Office**: projects as team rooms and sessions as people at desks; messages fly between them as letters. **Replay** plays back the last hours.
 
-It binds to loopback only, answers only to `localhost`/`127.0.0.1` host names, and edits need a per-run token embedded in the page.
+Right-click any session for **Raise its terminal** (also `abx raise <addr>`): it selects the tmux pane, switches to the terminal window's tag or desktop, focuses it and moves the mouse onto it (awesome through `awesome-client`, other X11 window managers through `wmctrl`/`xdotool`; `--no-pointer` or `ABX_RAISE_POINTER=0` keeps the mouse; `ABX_FOCUS_CMD` for other setups).
+
+It binds to loopback only, answers only to `localhost`/`127.0.0.1` host names, and edits need a per-run token.
 
 In the terminal:
 

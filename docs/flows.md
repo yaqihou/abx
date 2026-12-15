@@ -68,11 +68,11 @@ You answer proposals with `abx project approve|reject <id>`. They also appear in
 
 ## 6. You, watching
 
-- `abx web` opens a page on `http://127.0.0.1:7878/`:
-  - session cards grouped by project, projects in dependency order; **Live** shows who is talking now, **24 h history** who talked today;
-  - the message list, linked to the graph (hover a message, click a node to filter);
-  - right-click a session to **raise its terminal** (focus and mouse follow) (or run `abx raise <addr>`);
-  - proposals waiting for you, and recent changes to the graph, with buttons to approve or edit.
+- `abx web` opens a page on `http://127.0.0.1:7878/` with tabs:
+  - **Graph**: who works with whom; **Live** shows who is talking now, **24 h history** who talked today; drag a project's + onto another to relate them;
+  - **Sessions** (a table), **Projects** (proposals, relations, a matrix), **Messages** (threads), **Timeline** (what happened when);
+  - **Office**: the same as an animated office, with a replay of the last hours;
+  - right-click a session to **raise its terminal** (or run `abx raise <addr>`).
 - `abx watch` shows the same in the terminal. `abx graph explain a b` tells you why a message was allowed or refused.
 - You act from the terminal (`abx project approve`, `abx send`, `abx team …`) or from the web page, whose edits need the per-run token embedded in the page (`--read-only` turns them off).
 

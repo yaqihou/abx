@@ -12,8 +12,13 @@ bun test
 | `test/detect.test.ts` | Screen rules for Claude Code, Codex and Antigravity (real captured screens in `test/fixtures/`), and the prompt-empty check (dim placeholder text counts as empty) |
 | `test/broker.test.ts` | Registration, naming and project derivation; send, inbox, reply and wait; push delivery; Stop-hook claim; cross-project policy; deadlock, rate and hop limits; project-edit permissions; team roles, `@role`, focus, flows, hub pattern, clear, rename |
 | `test/install.test.ts` | Idempotent and reversible edits of Claude settings, the Codex `notify` line and Codex hooks |
-| `test/web.test.ts` | Web monitor: page, read-only routes, POST refused, host check |
+| `test/web.test.ts` | Web monitor: bundled page and script, token route (cross-site and foreign Host refused), read-only and history routes (`since`, audit), edits need token and local origin, raise of an unknown session, read-only mode |
+| `test/focus.test.ts` | Raise: window-title matching, the awesome Lua (numeric window id only), tmux pane selection and the not-attached note on a private tmux server |
 | `test/mcp.test.ts` | Real `abx shim` processes over stdio MCP against a live daemon, in two projects: channel push (`notifications/claude/channel`), inbox, reply, `abx_wait`, context, role and focus, `@role`, team pattern, cross-project denial, dependency proposal, rename |
+
+## Web monitor against a copy of real data (manual)
+
+To look at the tabs with real history without touching the live daemon: copy the database (`VACUUM INTO`) and `projects.yaml` into a scratch `ABX_HOME`, then start a daemon with tmux off and the web server in one Bun process (`startServer(paths(), { tmux: false })`, `startWeb(paths(), { port })`; `ABX_WEB_DEV=1` rebuilds the page on reload). Messages sent with `ABX_HOME=<scratch> abx send … --as <addr>` then animate in the Office and Graph tabs. Done on 2026-12-15 for every tab, in Chrome.
 
 ## Live, cross-harness (manual)
 

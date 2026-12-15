@@ -308,3 +308,4 @@ table.matrix td.rowsel, table.matrix th.rowsel { background: #5b9bf01a; }
 @keyframes zzz { 0% { opacity: 0; transform: translate(0, 0); } 30% { opacity: 1; } 100% { opacity: 0; transform: translate(10px, -18px); } }
 @keyframes bob { to { transform: translateY(-4px); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+.convo .sub .who, .bubble .bh .who { max-width: none; }
