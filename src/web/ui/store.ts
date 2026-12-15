@@ -6,6 +6,8 @@
 import type { AuditRow, Edit, Message, Selection, Session, View } from "./types.ts";
 
 export const POLL_MS = 1500;
+/** Longest wait between retries while the daemon is unreachable. */
+export const MAX_BACKOFF_MS = 15000;
 export const DAY_MS = 24 * 3600 * 1000;
 
 export interface Prefs {
@@ -17,10 +19,12 @@ export interface Prefs {
   sessionsGroup: boolean;
   timelineSpan: number;
   officeNames: "title" | "address";
+  /** "system" follows prefers-color-scheme. */
+  theme: "system" | "light" | "dark";
 }
 
 const DEFAULT_PREFS: Prefs = {
-  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title",
+  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", theme: "system",
 };
 
 function loadPrefs(): Prefs {
@@ -43,6 +47,12 @@ export const state = {
   error: "",
   /** Messages that arrived since the previous poll (for animations). */
   fresh: [] as Message[],
+  /** Connection: when the last poll succeeded, how many failed in a row, when the next try is. */
+  lastOk: 0,
+  failures: 0,
+  nextTry: 0,
+  /** Polling stops while the page is hidden (no cost when nobody looks). */
+  paused: false,
 };
 
 export const savePrefs = () => localStorage.setItem("abx.web", JSON.stringify(state.prefs));
@@ -130,21 +140,56 @@ export async function tick(): Promise<void> {
     state.fresh = first ? [] : added;
     loadedDay = true;
     state.error = "";
+    state.lastOk = Date.now();
+    state.failures = 0;
   } catch (e: any) {
-    state.error = "abxd unreachable: " + (e?.message ?? e);
+    state.error = e?.message ?? String(e);
+    state.failures++;
   }
   emit();
 }
 
-export async function boot(): Promise<void> {
+let timer = 0;
+let tokenLoaded = false;
+async function loadToken(): Promise<void> {
   try {
     const t = await getJson<{ token: string }>("api/token");
     state.token = t.token ?? "";
+    tokenLoaded = true;
   } catch {
-    state.token = "";
+    /* abx web is unreachable: keep the token we had and try again next time */
   }
-  await tick();
-  setInterval(tick, POLL_MS);
+}
+/** One poll, then the next one: every POLL_MS, backing off while the daemon is unreachable. */
+let inFlight = false;
+async function loop(): Promise<void> {
+  if (inFlight) return; // a poll is running: it schedules the next one
+  clearTimeout(timer);
+  if (state.paused) return;
+  inFlight = true;
+  try {
+    if (!tokenLoaded) await loadToken();
+    await tick();
+  } finally {
+    inFlight = false;
+  }
+  // abx web may have restarted meanwhile, with a new token: fetch it again once it answers
+  if (state.failures) tokenLoaded = false;
+  const wait = state.failures ? Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** Math.min(state.failures, 4)) : POLL_MS;
+  state.nextTry = Date.now() + wait;
+  if (!state.paused) timer = window.setTimeout(loop, wait);
+}
+/** Try again now (the "retry" button, or the page becoming visible). */
+export const retryNow = () => void loop();
+
+export async function boot(): Promise<void> {
+  document.addEventListener("visibilitychange", () => {
+    state.paused = document.hidden;
+    if (state.paused) clearTimeout(timer);
+    else void loop();
+    emit();
+  });
+  await loop();
 }
 
 // ---- derived facts used by several views ----

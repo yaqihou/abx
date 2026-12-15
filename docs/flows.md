@@ -72,7 +72,8 @@ You answer proposals with `abx project approve|reject <id>`. They also appear in
   - **Graph**: who works with whom; **Live** shows who is talking now, **24 h history** who talked today; drag a project's + onto another to relate them;
   - **Sessions** (a table), **Projects** (proposals, relations, a matrix), **Messages** (threads), **Timeline** (what happened when);
   - **Office**: the same as an animated office, with a replay of the last hours;
-  - right-click a session to **raise its terminal** (or run `abx raise <addr>`).
+  - right-click a session to **raise its terminal** (or run `abx raise <addr>`);
+  - light or dark theme (follows the system; `T` switches), `?` for the keyboard shortcuts, and a user guide at `/guide` (`docs/user-guide.md`).
 - `abx watch` shows the same in the terminal. `abx graph explain a b` tells you why a message was allowed or refused.
 - You act from the terminal (`abx project approve`, `abx send`, `abx team …`) or from the web page, whose edits need the per-run token embedded in the page (`--read-only` turns them off).
 

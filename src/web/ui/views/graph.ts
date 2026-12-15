@@ -193,13 +193,13 @@ function nodeSvg(n: GNode): string {
     const path = n.spec?.path ? homeTilde(n.spec.path) : n.spec ? "" : "not declared";
     const nameW = textW(n.short!, FP);
     const x0 = -n.hw + 14;
-    const stack = n.collapsed ? `<rect class="stack" x="${-n.hw + 6}" y="${-n.hh + 6}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}" style="stroke:hsl(${n.hue} 55% 45%)"/>` : "";
+    const stack = n.collapsed ? `<rect class="stack" x="${-n.hw + 6}" y="${-n.hh + 6}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}" style="stroke:var(--p-mid)"/>` : "";
     const busy = n.collapsed && n.busy ? `<circle cx="${n.hw - 4}" cy="${-n.hh + 3}" r="4.5" style="fill:var(--working)"/>` : "";
     const handle = readOnly() ? "" : `<g class="handle" data-handle="${esc(n.name!)}" transform="translate(${n.hw + 11},0)"><title>drag onto another project to relate them</title><circle r="8"/><text text-anchor="middle" dy="4">+</text></g>`;
-    return `<g class="pnode${sel}${n.collapsed ? " collapsed" : ""}" data-nid="${esc(n.id)}" data-proj="${esc(n.name!)}"><title>${esc(`${n.name}\n${path}\n${n.count} live session(s)${n.collapsed ? " (collapsed: double-click to expand)" : ""}\n(right-click for actions)`)}</title>
-      ${stack}<rect class="pill" x="${-n.hw}" y="${-n.hh}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}" style="fill:hsl(${n.hue} 40% 20%);stroke:hsl(${n.hue} 55% 58%)"/>
-      <text class="pname" x="${x0}" dy="4.2" style="fill:hsl(${n.hue} 70% 85%)">${esc(n.short!)}</text>
-      ${n.count ? `<text class="pcount" x="${x0 + nameW + 8}" dy="4" style="fill:hsl(${n.hue} 30% 65%)">${n.count}</text>` : ""}${busy}${handle}</g>`;
+    return `<g class="pnode${sel}${n.collapsed ? " collapsed" : ""}" style="--h:${n.hue}" data-nid="${esc(n.id)}" data-proj="${esc(n.name!)}"><title>${esc(`${n.name}\n${path}\n${n.count} live session(s)${n.collapsed ? " (collapsed: double-click to expand)" : ""}\n(right-click for actions)`)}</title>
+      ${stack}<rect class="pill" x="${-n.hw}" y="${-n.hh}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}" style="fill:var(--p-bg);stroke:var(--p-line)"/>
+      <text class="pname" x="${x0}" dy="4.2" style="fill:var(--p-text)">${esc(n.short!)}</text>
+      ${n.count ? `<text class="pcount" x="${x0 + nameW + 8}" dy="4" style="fill:var(--p-mid)">${n.count}</text>` : ""}${busy}${handle}</g>`;
   }
   const s = n.s!, col = STATUS_COLOR[s.status] ?? "var(--gone)";
   const sel = isSelected(s) ? " sel" : "";
@@ -249,7 +249,7 @@ function buildDom() {
     e.g = g; e.el = g.lastElementChild as SVGPathElement; e.hit = g.querySelector(".hit");
   });
   hulls = [...nodes.values()].filter((n) => n.kind === "project").map((p) => ({ p, members: [...nodes.values()].filter((n) => n.kind === "session" && n.s!.project === p.name) })).filter((h) => h.members.length);
-  setHtml(hullsEl, hulls.map((hl) => `<rect class="hull" rx="14" style="fill:hsl(${hl.p.hue} 50% 55% / .045);stroke:hsl(${hl.p.hue} 55% 60% / .3)"/>`).join(""));
+  setHtml(hullsEl, hulls.map((hl) => `<rect class="hull" rx="14" style="--h:${hl.p.hue};fill:var(--p-wash);stroke:color-mix(in srgb, var(--p-line) 35%, transparent)"/>`).join(""));
   hulls.forEach((hl, i) => (hl.el = hullsEl.children[i] as SVGRectElement));
   applyHighlight();
 }
@@ -614,7 +614,7 @@ function renderSelection(v: View) {
     const links = g.links.filter((l) => l.a === p || l.b === p).map((l) => (l.a === p ? l.b : l.a));
     const live = v.sessions.filter((s) => s.project === p);
     const list = (label: string, xs: string[]) => xs.length ? `<div class="row"><span class="dim">${label}</span><span>${xs.map((x) => `<b>${esc(shortName(x))}</b>`).join(", ")}</span></div>` : "";
-    html = `<h3 style="color:hsl(${hue(p)} 55% 65%)">Project</h3><div class="row"><b>${esc(p)}</b><button data-close title="Esc">✕</button></div>
+    html = `<h3 style="--h:${hue(p)};color:var(--p-text)">Project</h3><div class="row"><b>${esc(p)}</b><button data-close class="ghost" title="Clear the selection (Esc)" aria-label="Clear the selection">✕</button></div>
       <div class="dim mono">${esc(spec?.path ? homeTilde(spec.path) : "not declared in projects.yaml")}</div>
       <div style="margin-top:6px">${live.map((s) => `<div class="row"><span>${who(s.addr)}</span><span class="dim">${esc(s.status)}</span></div>`).join("") || `<div class="dim">no live sessions</div>`}</div>
       <div style="margin-top:6px">${list("uses", ups)}${list("used by", downs)}${list("linked with", links)}</div>
@@ -624,7 +624,7 @@ function renderSelection(v: View) {
     if (s) {
       const a = act.get(s.addr);
       const kv = (k: string, val: string) => val ? `<dt>${k}</dt><dd>${val}</dd>` : "";
-      html = `<h3 style="color:${STATUS_COLOR[s.status]}">Session · ${esc(s.status)}</h3><div class="row"><b>${esc(s.title || s.name)}</b><button data-close title="Esc">✕</button></div>
+      html = `<h3 style="color:${STATUS_COLOR[s.status]}">Session · ${esc(s.status)}</h3><div class="row"><b>${esc(s.title || s.name)}</b><button data-close class="ghost" title="Clear the selection (Esc)" aria-label="Clear the selection">✕</button></div>
         <dl class="kv">${kv("address", `<span class="mono">${esc(s.addr)}</span>`)}${kv("harness", esc(s.harness))}${kv("pane", s.pane ? `<span class="mono">${esc(s.pane)}</span>` : "not in tmux")}${kv("role", esc(s.role))}${kv("focus", esc(s.focus))}${kv("helper of", s.owner ? `<span class="mono">${esc(s.owner)}</span>` : "")}${kv("24 h", a ? `${a.sent} sent · ${a.recv} received · last ${ago(a.last)}` : "no messages")}${kv("unread", s.unread ? String(s.unread) : "")}</dl>
         <div class="actions">${!readOnly() && s.pane ? `<button data-raise="${esc(s.addr)}">raise terminal</button>` : ""}<button data-goto="messages">conversations</button><button data-goto="timeline">timeline</button></div>`;
     }
@@ -657,7 +657,7 @@ export const graphView: ViewModule = {
           <button class="ghost" data-act="fit" title="fit the whole graph in the window (F)">fit</button>
           <button class="ghost" data-act="relayout" title="release every node and lay the graph out again (R)">re-layout</button>
         </div>
-        <div class="gempty" hidden>no sessions to show</div>
+        <div class="gempty" hidden><div><b>No sessions to show.</b><br>Sessions appear here when a Claude Code or Codex session with ABX installed starts (<code>abx install</code>, then <code>abx doctor</code>).<br>If you hid quiet sessions, press <kbd>Q</kbd> to show them again.</div></div>
         <div class="ghint">click: select · right-click: actions · drag a project's <b>+</b> onto another: relate them · click an arrow: remove · double-click: release / expand · wheel: zoom</div>
       </div>
       <aside class="side">
@@ -673,7 +673,7 @@ export const graphView: ViewModule = {
           <div class="row"><span class="sw" style="border-color:var(--talk);border-top-style:dashed"></span> sessions that talked (thicker = more)</div>
           <div class="row"><span class="sw" style="border-color:var(--wait);border-top-style:dotted"></span> open blocking request</div>
           <div class="row"><span class="sw" style="border-color:var(--flow)"></span> team flow · dotted: helper started by</div>
-          <div class="row">keys: L live · H history · Q quiet · F fit · R re-layout · 1–6 tabs · Esc clear</div>
+          <div class="row">keys: press <kbd>?</kbd> for the list</div>
         </details></section>
       </aside>`;
     canvasEl = el.querySelector(".gcanvas")!;
@@ -756,4 +756,5 @@ export const graphView: ViewModule = {
     else return false;
     return true;
   },
+  shortcuts: [["L", "live: the last 10 minutes"], ["H", "24 h history"], ["Q", "hide quiet sessions"], ["F", "fit the graph in the window"], ["R", "lay the graph out again"]],
 };

@@ -69,7 +69,7 @@ function render() {
       const n = (a?.sent ?? 0) + (a?.recv ?? 0);
       const isSel = sel?.kind === "session" && sel.addr === s.addr;
       const since = s.status_at ? ` <span class="faint">${esc(ago(s.status_at).replace(" ago", ""))}</span>` : "";
-      return `<tr class="row-s st-${esc(s.status)}${isSel ? " sel" : ""}" data-addr="${esc(s.addr)}">
+      return `<tr class="row-s st-${esc(s.status)}${isSel ? " sel" : ""}" tabindex="0" aria-selected="${isSel}" data-addr="${esc(s.addr)}">
         <td><div class="tname">${esc(s.title || s.name)}${s.owner ? `<span class="tag helper" title="helper of ${esc(s.owner)}">helper</span>` : ""}${s.pane ? "" : `<span class="tag notmux" title="not in tmux (ssh or a plain terminal)">no tmux</span>`}${s.harness !== "claude-code" ? `<span class="tag">${esc(s.harness)}</span>` : ""}</div><div class="taddr">${esc(s.addr)}${s.pane ? " · " + esc(s.pane) : ""}</div></td>
         <td>${projChip(s.project)}</td>
         <td>${statusPill(s)}${since}</td>
@@ -78,10 +78,10 @@ function render() {
         <td>${a?.last && now - a.last < 86400e3 ? esc(ago(a.last)) : `<span class="faint">—</span>`}</td>
         <td class="num">${a?.open ? `<span class="blk">${a.open}</span>` : ""}</td>
         <td class="num">${s.unread ? `<b style="color:var(--note)">${s.unread}</b>` : ""}</td>
-        <td class="acts">${!readOnly() && s.pane ? `<button data-raise="${esc(s.addr)}" title="focus its terminal window (Enter)">raise</button>` : ""} <button class="ghost" data-more="${esc(s.addr)}" title="more actions">⋯</button></td></tr>`;
+        <td class="acts">${!readOnly() && s.pane ? `<button data-raise="${esc(s.addr)}" title="focus its terminal window (Enter)">raise</button>` : ""} <button class="ghost" data-more="${esc(s.addr)}" title="more actions" aria-label="More actions for ${esc(s.addr)}">⋯</button></td></tr>`;
     }).join("");
   }).join("");
-  setHtml(root.querySelector("table")!, `<thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="empty">no sessions match</td></tr>`}</tbody>`);
+  setHtml(root.querySelector("table")!, `<thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="empty">${v.sessions.length ? "No sessions match the search or status filter." : "No sessions yet. They appear when a Claude Code or Codex session with ABX installed starts: run <code>abx install</code>, then <code>abx doctor</code>."}</td></tr>`}</tbody>`);
 }
 
 function move(delta: number) {
@@ -153,4 +153,5 @@ export const sessionsView: ViewModule = {
     if (e.key === "Enter" && state.selected?.kind === "session" && !readOnly()) { void raise(state.selected.addr); return true; }
     return false;
   },
+  shortcuts: [["/", "search sessions"], ["j / ↓", "next session"], ["k / ↑", "previous session"], ["Enter", "raise the selected session's terminal"]],
 };

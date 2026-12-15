@@ -56,6 +56,34 @@ describe("web monitor", () => {
     expect((await fetch(base + "/api/view", { headers: { host: "evil.example" } })).status).toBe(403);
   });
 
+  test("page shell: icon, help link, user guide", async () => {
+    const html = await (await fetch(base + "/")).text();
+    expect(html).toContain('rel="help"');
+    const icon = /rel="icon"[^>]*href="([^"]+)"/.exec(html)?.[1];
+    expect(icon).toBeTruthy();
+    const ir = await fetch(new URL(icon!, base + "/"));
+    expect(ir.status).toBe(200);
+    expect(await ir.text()).toContain("<svg");
+    const g = await fetch(base + "/guide");
+    expect(g.status).toBe(200);
+    expect(g.headers.get("content-type")).toContain("text/html");
+    expect(g.headers.get("content-security-policy")).toContain("default-src 'none'");
+    const gt = await g.text();
+    expect(gt).toContain("<h1");
+    expect(gt).toContain("Keyboard shortcuts");
+    expect(gt).toContain("<table>");
+  });
+
+  test("guide markdown subset", async () => {
+    const { renderMarkdown } = await import("../src/web/guide.ts");
+    const h = renderMarkdown("# T\n\nA **b** `<c>` [x](#y) [bad](javascript:alert)\n\n- one\n- two\n\n| K | D |\n|---|---|\n| `?` | help |\n\n```sh\na < b\n```");
+    expect(h).toContain('<h1 id="t">T</h1>');
+    expect(h).toContain("<strong>b</strong> <code>&lt;c&gt;</code> <a href=\"#y\">x</a> bad");
+    expect(h).toContain("<ul><li>one</li><li>two</li></ul>");
+    expect(h).toContain("<td><code>?</code></td>");
+    expect(h).toContain("<pre><code>a &lt; b</code></pre>");
+  });
+
   test("graph edits need the page token and a local origin", async () => {
     const token = ((await (await fetch(base + "/api/token")).json()) as any).token as string;
     expect(token.length).toBeGreaterThan(10);

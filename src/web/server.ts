@@ -15,6 +15,7 @@ import page from "./ui/index.html";
 import { api, ensureDaemon } from "../client.ts";
 import type { Paths } from "../paths.ts";
 import { raiseSession } from "../focus.ts";
+import { guidePage } from "./guide.ts";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -83,6 +84,14 @@ export async function startWeb(p: Paths, opts: { port: number; host?: string; re
       try {
         const q = url.searchParams;
         switch (url.pathname) {
+          case "/guide":
+            return new Response(guidePage(), {
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:",
+                "cache-control": "no-cache",
+              },
+            });
           case "/api/token":
             if (req.headers.get("sec-fetch-site") === "cross-site") return new Response("forbidden", { status: 403 });
             return json({ token, read_only: !token });

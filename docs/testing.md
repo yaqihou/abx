@@ -12,7 +12,7 @@ bun test
 | `test/detect.test.ts` | Screen rules for Claude Code, Codex and Antigravity (real captured screens in `test/fixtures/`), and the prompt-empty check (dim placeholder text counts as empty) |
 | `test/broker.test.ts` | Registration, naming and project derivation; send, inbox, reply and wait; push delivery; Stop-hook claim; cross-project policy; deadlock, rate and hop limits; project-edit permissions; team roles, `@role`, focus, flows, hub pattern, clear, rename |
 | `test/install.test.ts` | Idempotent and reversible edits of Claude settings, the Codex `notify` line and Codex hooks |
-| `test/web.test.ts` | Web monitor: bundled page and script, token route (cross-site and foreign Host refused), read-only and history routes (`since`, audit), edits need token and local origin, raise of an unknown session, read-only mode |
+| `test/web.test.ts` | Web monitor: bundled page and script, icon, help link and user guide (`/guide`, Markdown subset), token route (cross-site and foreign Host refused), read-only and history routes (`since`, audit), edits need token and local origin, raise of an unknown session, read-only mode |
 | `test/focus.test.ts` | Raise: window-title matching, the awesome Lua (numeric window id only), tmux pane selection and the not-attached note on a private tmux server |
 | `test/mcp.test.ts` | Real `abx shim` processes over stdio MCP against a live daemon, in two projects: channel push (`notifications/claude/channel`), inbox, reply, `abx_wait`, context, role and focus, `@role`, team pattern, cross-project denial, dependency proposal, rename |
 

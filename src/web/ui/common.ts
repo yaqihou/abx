@@ -25,7 +25,7 @@ export const sessionLabel = (s: Session) => s.title || s.name;
 
 /** One message as a compact row (graph side panel, timeline popover). */
 export function messageRow(m: Message, open = false): string {
-  return `<div class="msg${open ? " open" : ""}" data-id="${esc(m.id)}" data-from="${esc(m.from_addr)}" data-to="${esc(m.to_addr)}" data-thread="${esc(m.thread_id)}">
+  return `<div class="msg${open ? " open" : ""}" tabindex="0" role="button" aria-expanded="${open}" data-id="${esc(m.id)}" data-from="${esc(m.from_addr)}" data-to="${esc(m.to_addr)}" data-thread="${esc(m.thread_id)}">
     <div class="meta"><span class="t" title="${esc(new Date(m.created_at).toLocaleString())}">${new Date(m.created_at).toLocaleTimeString([], { hour12: false })}</span>${kindBadge(m.kind)}${m.blocking ? `<span class="blk">blocking</span>` : ""}<span>${esc(m.state)}${m.delivered_via ? " · " + esc(m.delivered_via) : ""}</span></div>
     <div class="route">${who(m.from_addr)}<span class="arr">→</span>${who(m.to_addr)}</div>
     <div class="subj">${esc(m.subject)}</div>

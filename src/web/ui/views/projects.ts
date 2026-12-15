@@ -55,7 +55,7 @@ function card(v: View, p: string, all: string[]): string {
       ${!ro && others.length ? `<span>add</span><span class="relchips"><select data-target>${others.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select>
         <button data-add="depend" title="${esc(p)} uses it (it becomes upstream)">uses</button><button data-add="used" title="it uses ${esc(p)}">used by</button><button data-add="link" title="may talk, no dependency">link</button></span>` : ""}
     </div>
-    ${live.length ? `<div class="sesschips">${live.map((s) => `<span class="sesschip" data-addr="${esc(s.addr)}" title="${esc(s.addr)} · ${esc(s.status)}">${statusDot(s)}${esc(s.title || s.name)}</span>`).join("")}</div>` : ""}
+    ${live.length ? `<div class="sesschips">${live.map((s) => `<span class="sesschip" tabindex="0" role="button" data-addr="${esc(s.addr)}" title="${esc(s.addr)} · ${esc(s.status)}">${statusDot(s)}${esc(s.title || s.name)}</span>`).join("")}</div>` : ""}
   </div>`;
 }
 
@@ -73,7 +73,7 @@ function matrix(v: View, names: string[]): string {
     const n = traffic.get([r, c].sort().join("\u0000")) ?? 0;
     const sym = uses ? "●" : used ? "○" : link ? "⇄" : "";
     const cls = uses ? "uses" : used ? "used" : link ? "link" : "";
-    const bg = n ? `background:rgba(180,140,242,${(0.12 + (0.5 * n) / max).toFixed(2)})` : "";
+    const bg = n ? `background:color-mix(in srgb, var(--talk) ${Math.round(12 + (50 * n) / max)}%, transparent)` : "";
     const tip = `${r} × ${c}\n${uses ? `${r} uses ${c}` : used ? `${c} uses ${r}` : link ? "linked" : "no relation: sessions may not talk (unless cross_project is open)"}${n ? `\n${n} message(s) in 24 h` : ""}\n(click to change)`;
     return `<td class="${cls}${r === sel ? " rowsel" : ""}" data-r="${esc(r)}" data-c="${esc(c)}" style="${bg}" title="${esc(tip)}">${sym}</td>`;
   }).join("")}</tr>`).join("");
@@ -115,7 +115,7 @@ export const projectsView: ViewModule = {
     el.innerHTML = `<div class="page">
       <div class="props"></div>
       <div class="toolbar"><input type="search" placeholder="filter projects" aria-label="filter projects">
-        <span class="addproj toolbar"><input type="text" class="pname" placeholder="new project name" size="18"><input type="text" class="ppath" placeholder="path (optional)" size="28"><button data-newproj>declare</button></span></div>
+        <span class="addproj toolbar"><input type="text" class="pname" placeholder="new project name" size="18" aria-label="new project name"><input type="text" class="ppath" placeholder="path (optional)" size="28" aria-label="path of the new project (optional)"><button data-newproj>Declare project</button></span></div>
       <div class="proj-wrap"><div class="cards"></div><div class="matrix-box"></div></div></div>`;
     const input = el.querySelector("input[type=search]") as HTMLInputElement;
     input.addEventListener("input", () => { query = input.value; render(); });

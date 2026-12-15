@@ -83,5 +83,7 @@ export interface ViewModule {
   hide?(): void;
   /** Keys this view handles itself (return true when used). */
   key?(e: KeyboardEvent): boolean;
+  /** Those keys, for the shortcuts overlay: [key, what it does]. */
+  shortcuts?: [string, string][];
 }
 

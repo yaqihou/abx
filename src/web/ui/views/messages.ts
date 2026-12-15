@@ -98,7 +98,7 @@ function render() {
   if (!pinned && (!current || !list.some((t) => t.id === current))) current = list[0]?.id ?? null;
   setHtml(root.querySelector(".tlist")!, list.map((t) => {
     const ppl = t.people.slice(0, 4).map((p) => p === "human" ? "you" : `${shortName(projOf(p))}/${nameOf(p) || "·"}`).join(", ") + (t.people.length > 4 ? ` +${t.people.length - 4}` : "");
-    return `<div class="titem${t.id === current ? " sel" : ""}" data-thread="${esc(t.id)}">
+    return `<div class="titem${t.id === current ? " sel" : ""}" tabindex="0" role="button" aria-current="${t.id === current}" data-thread="${esc(t.id)}">
       <div class="l1"><span>${esc(ago(t.last))}</span><span class="grow"></span>${t.blocking ? `<span class="blk">blocking</span>` : ""}<span class="${t.open ? "state-open" : "state-answered"}">${t.open ? "open" : "answered"}</span><span>${t.msgs.length}</span></div>
       <div class="subj">${esc(t.subject)}</div><div class="faint" style="font-size:11.5px">${esc(ppl)}</div></div>`;
   }).join("") || `<div class="empty">no conversations${scope ? " for this selection" : ""} in 24 h</div>`);
@@ -145,4 +145,5 @@ export const messagesView: ViewModule = {
     }
     return false;
   },
+  shortcuts: [["/", "search conversations"], ["j / ↓", "next conversation"], ["k / ↑", "previous conversation"]],
 };

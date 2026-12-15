@@ -124,7 +124,7 @@ function person(s: Session, status: string, now: number): string {
     <rect x="-60" y="4" width="120" height="8" rx="2.5" fill="#5e4837"/><rect x="-56" y="12" width="112" height="26" rx="2" fill="#3d2f25"/>
     <rect x="-52" y="38" width="5" height="10" fill="#2e231c"/><rect x="47" y="38" width="5" height="10" fill="#2e231c"/>
     ${mug}${mail}${alert}${zzz}
-    <rect class="of-nameplate" x="${-nw / 2}" y="50" width="${nw}" height="19" rx="5" fill="#1a1f27" stroke="#38414f"/>
+    <rect class="of-nameplate" x="${-nw / 2}" y="50" width="${nw}" height="19" rx="5"/>
     <text class="of-name" x="0" y="63.5" text-anchor="middle">${esc(name)}</text>
     <text class="of-sub" x="0" y="81" text-anchor="middle" style="${status === "blocked" ? "fill:var(--blocked)" : status === "working" ? "fill:var(--working)" : ""}">${esc(sub)}</text></g>`;
 }
@@ -192,13 +192,13 @@ function renderScene() {
     const hh = isYou ? 280 : hue(r.project);
     const selP = state.selected?.kind === "project" && state.selected.name === r.project;
     const working = r.sessions.filter((s) => stOf.get(s.addr) === "working").length;
-    out.push(`<g class="of-room" data-proj="${esc(r.project)}" transform="translate(${r.x},${r.y})">
-      <rect class="of-room-floor" width="${r.w}" height="${r.h}" rx="12" fill="hsl(${hh} 22% 13%)" stroke="${selP ? "var(--flow)" : `hsl(${hh} 40% 32%)`}"/>
+    out.push(`<g class="of-room" style="--h:${hh}" data-proj="${esc(r.project)}" transform="translate(${r.x},${r.y})">
+      <rect class="of-room-floor" width="${r.w}" height="${r.h}" rx="12" style="fill:var(--room-floor);stroke:${selP ? "var(--flow)" : "var(--room-edge)"}"/>
       <rect width="${r.w}" height="${r.h}" rx="12" fill="url(#tiles)"/>
-      <path d="M12,0 h${r.w - 24} a12,12 0 0 1 12,12 v${WALL_H - 12} h-${r.w} v-${WALL_H - 12} a12,12 0 0 1 12,-12z" fill="hsl(${hh} 28% 19%)"/>
-      <rect x="0" y="${WALL_H - 3}" width="${r.w}" height="3" fill="hsl(${hh} 35% 28%)"/>
-      <text class="of-room-name" x="18" y="25" style="fill:hsl(${hh} 70% 80%)">${esc(cut(isYou ? "YOUR OFFICE" : pName(r.project).toUpperCase(), Math.floor((r.w - 80) / 9.5)))}</text>
-      <text class="of-room-sub" x="18" y="41" style="fill:hsl(${hh} 25% 60%)">${esc(isYou ? "asks land here" : anonymize ? `${r.sessions.length} ${r.sessions.length === 1 ? "person" : "people"}` : cut(pFull(r.project), Math.floor((r.w - 90) / 6.5)))}${!isYou && working ? ` · ${working} busy` : ""}</text>
+      <path d="M12,0 h${r.w - 24} a12,12 0 0 1 12,12 v${WALL_H - 12} h-${r.w} v-${WALL_H - 12} a12,12 0 0 1 12,-12z" style="fill:var(--room-wall)"/>
+      <rect x="0" y="${WALL_H - 3}" width="${r.w}" height="3" style="fill:var(--room-edge)"/>
+      <text class="of-room-name" x="18" y="25" style="fill:var(--p-text)">${esc(cut(isYou ? "YOUR OFFICE" : pName(r.project).toUpperCase(), Math.floor((r.w - 80) / 9.5)))}</text>
+      <text class="of-room-sub" x="18" y="41" style="fill:var(--p-mid)">${esc(isYou ? "asks land here" : anonymize ? `${r.sessions.length} ${r.sessions.length === 1 ? "person" : "people"}` : cut(pFull(r.project), Math.floor((r.w - 90) / 6.5)))}${!isYou && working ? ` · ${working} busy` : ""}</text>
       <g transform="translate(${r.w - 34},${WALL_H - 8})"><rect x="-8" y="-2" width="16" height="14" rx="3" fill="#7a5a44"/><path d="M0,-2 q-10,-10 -4,-22 q4,8 4,22 q2,-16 9,-20 q2,12 -9,20" fill="#4f9a63"/></g>
       ${isYou ? "" : `<g transform="translate(${r.w - 70},14)"><rect width="24" height="26" rx="2" fill="#e9e4d8" opacity=".85"/><path d="M4,7h16M4,12h12M4,17h14" stroke="#8a8172" stroke-width="1.5"/></g>`}`);
     const list = isYou ? [] : r.sessions;
@@ -385,7 +385,7 @@ export const officeView: ViewModule = {
         <label class="tog"><input type="checkbox" class="gone"> empty desks</label>
         <label class="tog" title="generic names and subjects, for screenshots"><input type="checkbox" class="anon"> anonymize</label>
       </div><div class="office-stage"><svg aria-label="Office"><defs>
-        <pattern id="tiles" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32,0 H0 V32" fill="none" stroke="#ffffff" stroke-opacity=".035"/></pattern>
+        <pattern id="tiles" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32,0 H0 V32" fill="none" style="stroke:var(--text)" stroke-opacity=".045"/></pattern>
       </defs><g class="cam"><g class="scene"></g><g class="fx"></g></g></svg></div>`;
     stage = el.querySelector(".office-stage")!;
     svgEl = el.querySelector("svg")!;

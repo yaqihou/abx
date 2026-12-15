@@ -70,13 +70,13 @@ function render() {
   let y = AXIS_H;
   const rows: string[] = [];
   if (msgs.some((m) => m.from_addr === "human" || m.to_addr === "human")) {
-    rows.push(`<rect x="0" y="${y}" width="${W}" height="${LANE_H}" fill="#b07fe00a"/><text class="tl-lane-label" x="14" y="${y + 19}">you (the human)</text>`);
+    rows.push(`<rect x="0" y="${y}" width="${W}" height="${LANE_H}" style="fill:color-mix(in srgb, var(--note) 5%, transparent)"/><text class="tl-lane-label" x="14" y="${y + 19}">you (the human)</text>`);
     lanes.set("human", { addr: "human", y: y + LANE_H / 2 });
     y += LANE_H;
   }
   for (const p of projects) {
     const h = hue(p);
-    rows.push(`<rect x="0" y="${y}" width="${W}" height="${HEAD_H}" fill="hsl(${h} 40% 50% / .07)"/><text class="tl-proj" x="10" y="${y + 17}" style="fill:hsl(${h} 60% 72%)">${esc(shortName(p))}</text><text class="tl-lane-sub" x="${14 + shortName(p).length * 8.5}" y="${y + 17}">${esc(cut(p, 34))}</text>`);
+    rows.push(`<rect x="0" y="${y}" width="${W}" height="${HEAD_H}" style="--h:${h};fill:var(--p-wash)"/><text class="tl-proj" x="10" y="${y + 17}" style="--h:${h};fill:var(--p-text)">${esc(shortName(p))}</text><text class="tl-lane-sub" x="${14 + shortName(p).length * 8.5}" y="${y + 17}">${esc(cut(p, 34))}</text>`);
     lanes.set(p, { addr: p, y: y + HEAD_H / 2 });
     y += HEAD_H;
     for (const s of sessions.filter((x) => x.project === p).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -89,7 +89,7 @@ function render() {
         if (b.status === "gone") return "";
         return `<rect x="${X(b.from).toFixed(1)}" y="${mid - 6}" width="${Math.max(1.5, X(b.to) - X(b.from)).toFixed(1)}" height="12" rx="3" fill="${STATUS_COLOR[b.status]}" opacity=".75"><title>${esc(`${b.status} ${hhmm(b.from)}–${hhmm(b.to)}`)}</title></rect>`;
       }).join("");
-      rows.push(`<g class="tl-lane" data-addr="${esc(s.addr)}"><rect x="0" y="${y}" width="${W}" height="${LANE_H}" fill="${isSel ? "#5b9bf01a" : "transparent"}"/>
+      rows.push(`<g class="tl-lane" data-addr="${esc(s.addr)}"><rect x="0" y="${y}" width="${W}" height="${LANE_H}" style="fill:${isSel ? "var(--sel-bg)" : "transparent"}"/>
         <line x1="${LABEL_W}" x2="${W}" y1="${mid}" y2="${mid}" stroke="var(--line)" stroke-dasharray="2 4"/>${bandSvg}
         <circle cx="22" cy="${mid}" r="4" fill="${STATUS_COLOR[s.status]}"/>
         <text class="tl-lane-label" x="34" y="${mid - 1}">${esc(cut(s.title || s.name, 30))}</text>
