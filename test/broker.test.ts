@@ -1,8 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AbxError, Broker, LIMITS } from "../src/daemon/broker.ts";
+
+// Claude Code's session records (<config>/sessions/<pid>.json): never the user's real ones
+const claudeDir = mkdtempSync(join(tmpdir(), "abx-claude-"));
+process.env.CLAUDE_CONFIG_DIR = claudeDir;
+mkdirSync(join(claudeDir, "sessions"));
+function claudeRecord(pid: number, name: string) {
+  writeFileSync(join(claudeDir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: "s", name }));
+}
+
+afterAll(() => rmSync(claudeDir, { recursive: true, force: true }));
 
 let dir: string;
 const dirs: string[] = [];
@@ -267,6 +277,29 @@ describe("native Claude Code messages", () => {
     // already related: no second change
     expect(b.observeNative("app/CC", "desk/CC", "reply", "").relation).toBeUndefined();
     expect(b.observeNative("desk/CC", "nobody", "x", "").recorded).toBe(false);
+  });
+});
+
+describe("Claude Code's own session names", () => {
+  test("come from its session record, stay known after a rename, and reach the session", () => {
+    reg("CC", "central");
+    const helper = b.register({ name: "CC-2", project: "central", harness: "claude-code", pid: 501062 });
+    claudeRecord(501062, "central-59"); // derived name, before Claude Code titles the session
+    b.setPaneMeta(helper.addr, "⠂ Claude Code", "central/CC");
+    expect(b.view().sessions.find((s) => s.addr === "central/CC-2")!.title).toBe("central-59");
+    expect(b.resolveTarget("central/central-59", "central/CC")).toBe("central/CC-2");
+    expect(b.resolveTarget("central-59", null)).toBe("central/CC-2");
+    expect(b.resolveNative("central-59 [7a1b2c]", "central/CC")).toBe("central/CC-2");
+
+    claudeRecord(501062, "Fix watcher tests"); // Claude Code renamed it
+    b.setPaneMeta(helper.addr, "✳ Fix watcher tests", "central/CC");
+    expect(b.view().sessions.find((s) => s.addr === "central/CC-2")!.title).toBe("Fix watcher tests");
+    expect(b.resolveTarget("central/Fix watcher tests", "central/CC")).toBe("central/CC-2");
+    expect(b.store.nativeNames("central/CC-2")).toEqual(["central-59", "Fix watcher tests"]);
+    // the earlier name still ends it
+    expect(b.endSession("central/CC", "central/central-59").ended).toBe("central/CC-2");
+    expect(code(() => b.resolveTarget("central/nobody-1", "central/CC"))).toBe("ok"); // unknown stays as typed
+    expect(code(() => b.endSession("central/CC", "central/nobody-1"))).toBe("unknown_recipient");
   });
 });
 

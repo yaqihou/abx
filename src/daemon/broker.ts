@@ -26,6 +26,7 @@ import { frameMessage, nudgeText } from "../format.ts";
 import { HUMAN, type Harness, type Kind, type Message, type Session, type Status } from "../types.ts";
 import { detectFor, nativeName, promptIsEmpty, sessionTitle } from "../detect/rules.ts";
 import * as tmux from "../tmux.ts";
+import { claudeSessionName } from "../native.ts";
 
 export const LIMITS = {
   bodyBytes: 8 * 1024,
@@ -522,9 +523,18 @@ export class Broker {
     }
     if (t.includes("/")) {
       const { project, name } = splitAddr(t);
+      if (!this.store.getSession(t)) {
+        // "project/<the harness's own name>", e.g. Claude Code's "project-59"
+        const native = this.byNativeName(name, project, from);
+        if (native) return native;
+      }
       sanitizeName(project, "project");
       sanitizeName(name, "name");
       return t;
+    }
+    if (!NAME_RE.test(t)) {
+      const native = (ownProject && this.byNativeName(t, ownProject, from)) || this.byNativeName(t, null, from);
+      if (native) return native;
     }
     sanitizeName(t, "name");
     if (ownProject) {
@@ -538,6 +548,8 @@ export class Broker {
     }
     const all = this.store.sessionsByName(t);
     if (all.length === 1) return all[0]!.addr;
+    const native = (ownProject && this.byNativeName(t, ownProject, from)) || this.byNativeName(t, null, from);
+    if (native) return native;
     if (allowUnknown && ownProject) return `${ownProject}/${t}`;
     if (allowUnknown) return `default/${t}`;
     throw new AbxError("unknown_recipient", `no session named "${t}" (see abx_peers)`, 404);
@@ -874,7 +886,7 @@ export class Broker {
         if (now - this.disconnectedAt.get(s.addr)! > 3000) this.reportStatus(s.addr, "gone", "agent-exited");
         continue;
       }
-      this.meta.set(s.addr, { title: sessionTitle(info.title), owner: info.owner || null });
+      this.setMeta(s, info.title, info.owner || null);
       const text = tmux.capture(ref, false);
       if (text == null) continue;
       const det = detectFor(s.harness, { text, title: info.title });
@@ -884,17 +896,51 @@ export class Broker {
 
   /** Record what the pane shows (tests; pollStatus does it live). */
   setPaneMeta(addr: string, rawTitle: string | null, owner: string | null = null): void {
-    this.meta.set(addr, { title: sessionTitle(rawTitle), owner });
+    const s = this.store.getSession(addr);
+    if (s) this.setMeta(s, rawTitle, owner);
+    else this.meta.set(addr, { title: sessionTitle(rawTitle), owner });
+  }
+
+  /**
+   * The harness's own name for the session. Claude Code's comes from its
+   * session record (it also covers derived names like "myproj-59", which never
+   * reach the terminal title); other harnesses' from the terminal title. Every
+   * name seen is remembered, so a peer that learned an earlier one still
+   * reaches the session after a rename.
+   */
+  private setMeta(s: Session, rawTitle: string | null | undefined, owner: string | null): { title: string | null; owner: string | null } {
+    const own = s.harness === "claude-code" ? sessionTitle(claudeSessionName(s.pid)) : null;
+    const title = own ?? sessionTitle(rawTitle);
+    const m = { title, owner };
+    this.meta.set(s.addr, m);
+    if (title && this.store.addNativeName(s.addr, title)) this.log(`${s.addr} is called "${title}" by ${s.harness}`);
+    return m;
   }
 
   private metaOf(s: Session): { title: string | null; owner: string | null } {
     const known = this.meta.get(s.addr);
     if (known) return known;
-    if (!this.opts.tmux || !s.pane) return { title: null, owner: null };
-    const info = tmux.paneInfo({ pane: s.pane, socket: s.tmux });
-    const m = { title: sessionTitle(info?.title), owner: info?.owner || null };
-    this.meta.set(s.addr, m);
-    return m;
+    const info = this.opts.tmux && s.pane ? tmux.paneInfo({ pane: s.pane, socket: s.tmux }) : null;
+    return this.setMeta(s, info?.title, info?.owner || null);
+  }
+
+  /**
+   * The session a harness name points at (current or earlier, case ignored),
+   * in one project or any. A live session wins over gone ones; null unless
+   * exactly one fits.
+   */
+  private byNativeName(name: string, project: string | null, exclude: string | null): string | null {
+    const want = name.trim().toLowerCase();
+    if (!want) return null;
+    const addrs = new Set(this.store.addrsByNativeName(want));
+    for (const s of this.store.listSessions()) if ((this.titleOf(s) ?? "").toLowerCase() === want) addrs.add(s.addr);
+    const cands = [...addrs]
+      .filter((a) => a !== exclude && (!project || splitAddr(a).project === project))
+      .map((a) => this.store.getSession(a))
+      .filter((s): s is Session => !!s);
+    const live = cands.filter((s) => s.status !== "gone");
+    const pick = live.length ? live : cands;
+    return pick.length === 1 ? pick[0]!.addr : null;
   }
 
   private titleOf(s: Session): string | null {
@@ -975,9 +1021,7 @@ export class Broker {
       const addr = this.resolveTarget(name, from);
       if (this.store.getSession(addr)) return addr;
     } catch {}
-    const want = name.toLowerCase();
-    const hits = this.store.listSessions().filter((s) => s.addr !== from && (this.titleOf(s) ?? "").toLowerCase() === want);
-    return hits.length === 1 ? hits[0]!.addr : null;
+    return this.byNativeName(name, null, from);
   }
 
   /**

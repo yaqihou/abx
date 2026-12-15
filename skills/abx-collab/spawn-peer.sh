@@ -24,10 +24,13 @@ harness=${4:-claude}
 brief=${5:-}
 project=${ABX_SPAWN_PROJECT:-}
 [[ $session == - ]] && session=$(basename "$(cd "$dir" && pwd)")
+# tmux turns "." and ":" in a session name into "_" (my.site -> my_site), and in a
+# target "." would mean a pane; "=name:" matches that session exactly, never by prefix
+session=${session//[.:]/_}
 owner=${ABX_SPAWN_OWNER:-$(abx whoami --json 2>/dev/null | sed -n 's/^ *"addr": *"\([^"]*\)".*/\1/p' | head -1)}
 
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "bad name: $name" >&2; exit 2; }
-t has-session -t "$session" 2>/dev/null || t new-session -d -s "$session" -c "$dir"
+t has-session -t "=$session" 2>/dev/null || t new-session -d -s "$session" -c "$dir"
 
 case $harness in
   claude) cmd="claude ${ABX_SPAWN_ARGS:-} --dangerously-load-development-channels server:abx" ;;
@@ -35,7 +38,7 @@ case $harness in
   *) echo "harness must be claude or codex" >&2; exit 2 ;;
 esac
 
-pane=$(t new-window -P -F '#{pane_id}' -t "$session" -n "$name" -c "$dir" \
+pane=$(t new-window -P -F '#{pane_id}' -t "=$session:" -n "$name" -c "$dir" \
   "env ABX_NAME=$name ${project:+ABX_PROJECT=$project} $cmd")
 # pane options, and the pane id with them: a pane split off this window later is not this helper
 if [[ -n $owner ]]; then

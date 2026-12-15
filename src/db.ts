@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS teams (
   updated_at INTEGER,
   updated_by TEXT
 );
+-- names the harness gave a session (Claude Code: "Fix flaky tests", "myproj-59"), newest last
+CREATE TABLE IF NOT EXISTS native_names (
+  addr TEXT NOT NULL,
+  name TEXT NOT NULL,
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (addr, name)
+);
+CREATE INDEX IF NOT EXISTS native_names_name ON native_names(name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
@@ -254,6 +262,24 @@ export class Store {
            transcript_path = COALESCE(?, transcript_path) WHERE addr = ?`,
       )
       .run(hsid, transcript, addr);
+  }
+
+  /** Remember a name the harness gave this session; true when it is new for it. */
+  addNativeName(addr: string, name: string): boolean {
+    const r = this.db
+      .query(`INSERT INTO native_names (addr,name,seen_at) VALUES (?,?,?) ON CONFLICT(addr,name) DO NOTHING`)
+      .run(addr, name, Date.now());
+    return r.changes > 0;
+  }
+
+  /** Every name the harness gave this session, oldest first. */
+  nativeNames(addr: string): string[] {
+    return (this.db.query(`SELECT name FROM native_names WHERE addr = ? ORDER BY seen_at, rowid`).all(addr) as Row[]).map((r) => r.name);
+  }
+
+  /** Sessions that ever had this harness name (case ignored). */
+  addrsByNativeName(name: string): string[] {
+    return (this.db.query(`SELECT DISTINCT addr FROM native_names WHERE name = ? COLLATE NOCASE`).all(name) as Row[]).map((r) => r.addr);
   }
 
   touch(addr: string): void {
