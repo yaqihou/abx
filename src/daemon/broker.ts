@@ -1,0 +1,1128 @@
+import { statSync } from "node:fs";
+import { Store } from "../db.ts";
+import { resolve as resolvePath } from "node:path";
+import {
+  applyProjectOp,
+  judgeAgentRelation,
+  relation,
+  relationOp,
+  type WantedRelation,
+  decide,
+  deriveProject,
+  describeOp,
+  findWaitCycle,
+  loadGraph,
+  projectNames,
+  reachableProjects,
+  splitAddr,
+  type Graph,
+  type ProjectOp,
+  type Relation,
+} from "../graph.ts";
+import { mergeFlows, patternFlows, type Flow, type Member, type Pattern, type TeamOp, type TeamState, DEFAULT_LABELS } from "../team.ts";
+import { newId } from "../ids.ts";
+import type { Proposal } from "../db.ts";
+import { frameMessage, nudgeText } from "../format.ts";
+import { HUMAN, type Harness, type Kind, type Message, type Session, type Status } from "../types.ts";
+import { detectFor, nativeName, promptIsEmpty, sessionTitle } from "../detect/rules.ts";
+import * as tmux from "../tmux.ts";
+
+export const LIMITS = {
+  bodyBytes: 8 * 1024,
+  subjectChars: 200,
+  refs: 20,
+  ratePerEdge: 20, // messages per window
+  rateWindowMs: 10 * 60 * 1000,
+  maxHop: 12,
+  maxOpenRequests: 20,
+  defaultTtlMs: 24 * 60 * 60 * 1000,
+  nudgeCooldownMs: 120 * 1000,
+  maxNudges: 3,
+  goneAfterMs: 30 * 1000,
+};
+
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"]);
+
+export class AbxError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public status = 400,
+  ) {
+    super(message);
+  }
+}
+
+export interface RegisterInput {
+  name?: string | null;
+  /** Explicit project (ABX_PROJECT). Otherwise derived from root/cwd. */
+  project?: string | null;
+  /** Repository root of the session's working directory, if any. */
+  root?: string | null;
+  harness: Harness;
+  pane?: string | null;
+  tmux?: string | null;
+  pid?: number | null;
+  cwd?: string | null;
+  push?: boolean;
+  takeover?: boolean;
+  temporary?: boolean;
+  /** Previous address of this session (rename): role and focus move along. */
+  previous?: string | null;
+}
+
+export type PeerRow = Session & {
+  can_send: boolean;
+  rule: string;
+  relation: Relation;
+  unread: number;
+  role: string | null;
+  focus: string | null;
+  /** The harness's own session name (terminal title), e.g. Claude Code's; null if unknown. */
+  title: string | null;
+  /** For a helper started with spawn-peer.sh: the session that started it (it ends it with `abx end`). */
+  owner: string | null;
+};
+
+export interface GraphView {
+  graph: Graph;
+  file: string;
+  sessions: PeerRow[];
+  teams: TeamState[];
+  traffic: { from: string; to: string; requests: number; replies: number; notices: number; last: number }[];
+  waits: { from: string; to: string; thread: string }[];
+  traffic_window_s: number;
+  changes: { ts: number; event: string; actor: string | null; detail: any }[];
+  proposals: Proposal[];
+}
+
+/** Recent traffic (24 h) shown as the observed topology: who talked to whom. */
+export const TRAFFIC_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface SendInput {
+  from: string;
+  to: string;
+  subject: string;
+  body?: string;
+  kind?: Kind;
+  refs?: string[];
+  blocking?: boolean;
+  reply_to?: string | null;
+  ttl_s?: number | null;
+}
+
+export type Push = (m: Message, framed: string) => boolean;
+
+export interface BrokerOptions {
+  graphFile: string;
+  /** Disable tmux interaction (tests). */
+  tmux?: boolean;
+  log?: (msg: string) => void;
+}
+
+export class Broker {
+  store: Store;
+  private graphCache: { g: Graph; mtime: number } | null = null;
+  private subscribers = new Map<string, Push>();
+  private nudges = new Map<string, { at: number; count: number }>();
+  private disconnectedAt = new Map<string, number>();
+  /** Live pane facts, refreshed by pollStatus: the harness's session name and a helper's owner. */
+  private meta = new Map<string, { title: string | null; owner: string | null }>();
+  private waiters = new Set<() => void>();
+  private ticking = false;
+  readonly opts: Required<BrokerOptions>;
+
+  constructor(dbFile: string, opts: BrokerOptions) {
+    this.store = new Store(dbFile);
+    this.opts = { tmux: true, log: () => {}, ...opts };
+    // nothing is attached right after a restart
+    this.store.db.exec(`UPDATE sessions SET connected = 0`);
+  }
+
+  log(msg: string): void {
+    this.opts.log(msg);
+  }
+
+  // ---------------- graph ----------------
+
+  graph(): Graph {
+    let mtime = 0;
+    try {
+      mtime = statSync(this.opts.graphFile).mtimeMs;
+    } catch {
+      mtime = -1;
+    }
+    if (!this.graphCache || this.graphCache.mtime !== mtime) {
+      const g = loadGraph(this.opts.graphFile);
+      if (this.graphCache && g.errors.length) {
+        this.log(`graph reload has errors, keeping previous graph: ${g.errors.join("; ")}`);
+        this.graphCache.mtime = mtime;
+        return this.graphCache.g;
+      }
+      for (const w of g.warnings) this.log(`graph warning: ${w}`);
+      this.graphCache = { g, mtime };
+      this.store.audit("graph_loaded", null, { file: this.opts.graphFile, errors: g.errors });
+    }
+    return this.graphCache.g;
+  }
+
+  /** Change the project graph (layer 1). Only the human; sessions propose. */
+  projectChange(actor: string, op: ProjectOp): { changed: boolean } {
+    if (actor !== HUMAN) {
+      throw new AbxError("forbidden", `only the human edits the project graph directly; ${actor} can relate its own project (abx_graph_change op=relate) or propose`, 403);
+    }
+    return this.applyProject(actor, op);
+  }
+
+  private applyProject(actor: string, op: ProjectOp, reason?: string | null): { changed: boolean } {
+    let changed: boolean;
+    try {
+      changed = applyProjectOp(this.opts.graphFile, op);
+    } catch (e: any) {
+      throw new AbxError("bad_change", e?.message ?? String(e));
+    }
+    this.graphCache = null;
+    if (changed) this.store.audit("project_" + op.op, actor, { change: op, reason: reason ?? null });
+    this.log(`project graph: ${describeOp(op)}${changed ? "" : " (no change)"}`);
+    return { changed };
+  }
+
+  /**
+   * An agent records how another project relates to its own. New relations
+   * are applied at once (unless agent_changes: propose); a change to an
+   * existing relation, or one that makes a cycle, becomes a proposal.
+   */
+  relateProject(
+    actor: string,
+    other: string,
+    rel: WantedRelation,
+    reason?: string | null,
+  ): { result: "applied" | "exists" | "proposed"; why: string; proposal?: string; change: ProjectOp } {
+    const s = this.store.getSession(actor);
+    if (!s) throw new AbxError("unknown_sender", `${actor} is not registered`);
+    if (!["upstream", "downstream", "link"].includes(rel)) throw new AbxError("bad_change", "relation must be upstream, downstream or link");
+    const mine = s.project;
+    const target = sanitizeName(other, "project");
+    if (target === mine) throw new AbxError("bad_change", "a project cannot relate to itself");
+    const change = relationOp(mine, target, rel);
+    const j = judgeAgentRelation(this.graph(), mine, target, rel);
+    if (j.verdict === "exists") return { result: "exists", why: j.why, change };
+    if (j.verdict === "propose") {
+      const id = this.propose(actor, change, [reason, j.why].filter(Boolean).join(" · "));
+      return { result: "proposed", why: j.why, proposal: id, change };
+    }
+    this.applyProject(actor, change, reason);
+    this.notifyHuman(`${actor}: ${describeOp(change)}${reason ? ` (${reason})` : ""}`);
+    return { result: "applied", why: j.why, change };
+  }
+
+  /** Removing a relation is always the human's call: this files a proposal. */
+  unrelateProject(actor: string, other: string, reason?: string | null): { result: "proposed" | "none"; proposal?: string; change?: ProjectOp; why: string } {
+    const s = this.store.getSession(actor);
+    if (!s) throw new AbxError("unknown_sender", `${actor} is not registered`);
+    const mine = s.project;
+    const target = sanitizeName(other, "project");
+    const cur = relation(this.graph(), mine, target);
+    let change: ProjectOp;
+    if (cur === "upstream") change = { op: "undepend", project: mine, upstream: target };
+    else if (cur === "downstream") change = { op: "undepend", project: target, upstream: mine };
+    else if (cur === "link") change = { op: "unlink", a: mine, b: target };
+    else return { result: "none", why: `${mine} and ${target} are not related` };
+    return { result: "proposed", proposal: this.propose(actor, change, reason), change, why: "removing a relation is the human's call" };
+  }
+
+  /** Queue a project-graph change for the human. */
+  propose(from: string, change: ProjectOp, reason?: string | null): string {
+    if (from !== HUMAN && !this.store.getSession(from)) throw new AbxError("unknown_sender", `${from} is not registered`);
+    const pending = this.store
+      .listProposals("pending")
+      .find((p) => p.from_addr === from && JSON.stringify(p.change) === JSON.stringify(change));
+    if (pending) return pending.id;
+    const id = `p-${Math.random().toString(36).slice(2, 8)}`;
+    const prop: Proposal = { id, from_addr: from, change, reason: reason ?? null, state: "pending", created_at: Date.now(), decided_at: null };
+    this.store.addProposal(prop);
+    this.store.audit("proposal", from, { id, change, reason: reason ?? null });
+    const text = `${from} proposes: ${describeOp(change)}${reason ? `\nReason: ${reason}` : ""}\nApprove with: abx project approve ${id}   (or: abx project reject ${id})`;
+    this.send({ from, to: HUMAN, kind: "notify", subject: `Project graph proposal ${id}`, body: text });
+    return id;
+  }
+
+  decideProposal(idIn: string, approve: boolean): { changed: boolean; proposal: Proposal } {
+    const prop = this.store.getProposal(idIn);
+    if (!prop) throw new AbxError("unknown_proposal", `no proposal ${idIn}`, 404);
+    if (prop.state !== "pending") throw new AbxError("decided", `proposal ${prop.id} is already ${prop.state}`);
+    let changed = false;
+    if (approve) changed = this.applyProject(HUMAN, prop.change, `approved ${prop.id} from ${prop.from_addr}`).changed;
+    this.store.decideProposal(prop.id, approve ? "approved" : "rejected");
+    if (this.store.getSession(prop.from_addr)) {
+      this.send({
+        from: HUMAN,
+        to: prop.from_addr,
+        kind: "notify",
+        subject: `Project graph proposal ${prop.id} ${approve ? "approved" : "rejected"}`,
+        body: `${describeOp(prop.change)}: ${approve ? "applied" : "not applied"}.`,
+      });
+    }
+    return { changed, proposal: { ...prop, state: approve ? "approved" : "rejected" } };
+  }
+
+  // ---------------- team (layer 2) ----------------
+
+  /** Project of a session or a project name typed by the actor. */
+  private teamProject(actor: string, explicit?: string | null): string {
+    if (explicit) return sanitizeName(explicit, "project");
+    if (actor === HUMAN) throw new AbxError("project_needed", "say which project (the human has none)");
+    return splitAddr(actor).project;
+  }
+
+  private assertTeamEditor(actor: string, project: string): void {
+    if (actor === HUMAN) return;
+    const s = this.store.getSession(actor);
+    if (!s) throw new AbxError("unknown_sender", `${actor} is not registered`);
+    if (s.project !== project) {
+      throw new AbxError("forbidden", `${actor} belongs to ${s.project}; only sessions of ${project} (or the human) shape its team`, 403);
+    }
+  }
+
+  /** Resolve a session of a project by name or address; must be inside `project` when given. */
+  private memberAddr(actor: string, target: string, project?: string): string {
+    const addr = this.resolveTarget(target, actor === HUMAN ? null : actor, true);
+    if (addr === HUMAN) throw new AbxError("bad_target", "the human is not a team member");
+    if (project && splitAddr(addr).project !== project) {
+      throw new AbxError("cross_project_flow", `${addr} is not in ${project}; team flows stay inside one project (across projects, the dependency graph applies)`);
+    }
+    return addr;
+  }
+
+  teamChange(actor: string, op: TeamOp): { changed: boolean; team: TeamState; note: string } {
+    let project: string;
+    let note = "";
+    let changed = true;
+    switch (op.op) {
+      case "role":
+      case "focus": {
+        const addr = this.memberAddr(actor, op.target);
+        project = splitAddr(addr).project;
+        this.assertTeamEditor(actor, project);
+        const patch = op.op === "role" ? { role: op.role } : { focus: op.focus };
+        this.store.setMember(addr, project, splitAddr(addr).name, patch, actor);
+        const v = op.op === "role" ? op.role : op.focus;
+        note = v ? `${addr} ${op.op}: ${v}` : `${addr} ${op.op} cleared`;
+        break;
+      }
+      case "flow":
+      case "unflow": {
+        const a = this.memberAddr(actor, op.a);
+        project = splitAddr(a).project;
+        const b = this.memberAddr(actor, op.b, project);
+        if (a === b) throw new AbxError("bad_flow", "a flow needs two different sessions");
+        this.assertTeamEditor(actor, project);
+        const [an, bn] = [splitAddr(a).name, splitAddr(b).name];
+        if (op.op === "flow") {
+          changed = this.store.addFlow(project, an, bn, op.label || DEFAULT_LABELS.flow, actor);
+          note = `${an} → ${bn} (${op.label || DEFAULT_LABELS.flow})`;
+        } else {
+          changed = this.store.removeFlow(project, an, bn);
+          note = changed ? `removed ${an} → ${bn}` : `no explicit flow ${an} → ${bn}`;
+        }
+        break;
+      }
+      case "pattern": {
+        let hub: string | undefined;
+        let order: string[] | undefined;
+        if (op.kind === "hub") {
+          const h = this.memberAddr(actor, op.hub!, op.project ?? undefined);
+          project = op.project ? sanitizeName(op.project, "project") : splitAddr(h).project;
+          hub = splitAddr(h).name;
+        } else if (op.kind === "chain") {
+          const addrs = op.order!.map((t, i) => this.memberAddr(actor, t, i === 0 ? op.project ?? undefined : undefined));
+          project = op.project ? sanitizeName(op.project, "project") : splitAddr(addrs[0]!).project;
+          for (const x of addrs) if (splitAddr(x).project !== project) throw new AbxError("cross_project_flow", `${x} is not in ${project}`);
+          order = addrs.map((x) => splitAddr(x).name);
+        } else project = this.teamProject(actor, op.project);
+        this.assertTeamEditor(actor, project);
+        const pat: Pattern = { kind: op.kind, ...(hub ? { hub } : {}), ...(order ? { order } : {}), ...(op.both ? { both: true } : {}), ...(op.label ? { label: op.label } : {}) };
+        this.store.setPattern(project, pat, actor);
+        note = `${project} pattern: ${op.kind}`;
+        break;
+      }
+      case "clear": {
+        project = this.teamProject(actor, op.project);
+        this.assertTeamEditor(actor, project);
+        this.store.clearTeam(project);
+        note = `${project} team cleared (roles, focus, flows, pattern)`;
+        break;
+      }
+    }
+    this.store.audit("team_" + op.op, actor, { ...op, project, changed });
+    this.log(`team ${project}: ${note} (by ${actor})`);
+    return { changed, team: this.team(project), note };
+  }
+
+  /** Layer-2 state of a project: members (live sessions + recorded roles), effective flows. */
+  team(project: string): TeamState {
+    const recorded = this.store.members(project);
+    const live = this.store.listSessions().filter((s) => s.project === project);
+    const byAddr = new Map<string, Member>();
+    for (const m of recorded) byAddr.set(m.addr, m);
+    for (const s of live) {
+      if (!byAddr.has(s.addr)) byAddr.set(s.addr, { addr: s.addr, project, name: s.name, role: null, focus: null, updated_at: null, updated_by: null });
+    }
+    const members = [...byAddr.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const pattern = this.store.getPattern(project);
+    const names = live.map((s) => s.name);
+    const flows = mergeFlows(this.store.flows(project), patternFlows(project, pattern, names));
+    return { project, pattern, members, flows };
+  }
+
+  /** Project of a registering session: explicit, declared path, repo name, folder name. */
+  resolveProject(inp: { project?: string | null; root?: string | null; cwd?: string | null }): string {
+    if (inp.project) sanitizeName(inp.project, "project");
+    const g = this.graph();
+    const d = deriveProject(g, inp);
+    if (d.how !== "repository folder" || !inp.root) return d.project;
+    // same folder name, different repository: keep them apart
+    const root = resolvePath(inp.root);
+    let name = d.project;
+    for (let i = 2; g.projects[name]?.path && g.projects[name]!.path !== root; i++) name = `${d.project}-${i}`;
+    if (g.auto_declare && !g.projects[name]?.path) {
+      try {
+        this.applyProject("abxd", { op: "add", project: name, path: root }, "a session started in this repository");
+      } catch (e: any) {
+        this.log(`could not declare project ${name}: ${e?.message ?? e}`);
+      }
+    }
+    return name;
+  }
+
+  // ---------------- sessions ----------------
+
+  register(inp: RegisterInput): Session {
+    const project = this.resolveProject(inp);
+    let name = inp.name ? sanitizeName(inp.name, "name") : null;
+    let temporary = !!inp.temporary;
+    if (!name) {
+      name = `${shortHarness(inp.harness)}-${(inp.pane || String(inp.pid || "x")).replace(/[^A-Za-z0-9]/g, "")}`;
+      temporary = true;
+    }
+    let addr = `${project}/${name}`;
+    const existing = this.store.getSession(addr);
+    if (existing && existing.status !== "gone" && !inp.takeover) {
+      const samePane =
+        (existing.pane && inp.pane && existing.pane === inp.pane && existing.tmux === (inp.tmux ?? null)) ||
+        (existing.pid != null && inp.pid != null && existing.pid === inp.pid);
+      const alive = existing.connected || (existing.pane && this.paneAlive(existing));
+      if (!samePane && alive) {
+        // name is taken by a live session somewhere else: suffix it
+        let i = 2;
+        while (this.store.getSession(`${project}/${name}-${i}`)?.connected) i++;
+        name = `${name}-${i}`;
+        addr = `${project}/${name}`;
+      }
+    }
+    // a pane hosts one session: retire any other live record for the same pane
+    if (inp.pane) {
+      for (const s of this.store.listSessions()) {
+        if (s.addr !== addr && s.pane === inp.pane && s.tmux === (inp.tmux ?? null)) {
+          this.store.setStatus(s.addr, "gone", "replaced");
+          this.store.setConnected(s.addr, false);
+        }
+      }
+    }
+    const s = this.store.upsertSession({
+      addr,
+      name,
+      project,
+      harness: inp.harness,
+      pane: inp.pane ?? null,
+      tmux: inp.tmux ?? null,
+      pid: inp.pid ?? null,
+      cwd: inp.cwd ?? null,
+      push: !!inp.push,
+      status: "starting",
+      status_source: "register",
+      status_at: Date.now(),
+      connected: false,
+      harness_session_id: null,
+      transcript_path: null,
+      temporary,
+    });
+    if (inp.previous && inp.previous !== addr) this.store.moveMember(inp.previous, addr, project, name);
+    this.store.audit("register", addr, { harness: inp.harness, pane: inp.pane, push: !!inp.push, temporary });
+    this.log(`registered ${addr} (${inp.harness}${inp.pane ? `, pane ${inp.pane}` : ""}${inp.push ? ", push" : ""})`);
+    return s;
+  }
+
+  private paneAlive(s: Session): boolean {
+    if (!this.opts.tmux || !s.pane) return false;
+    return tmux.paneExists({ pane: s.pane, socket: s.tmux });
+  }
+
+  attach(addr: string, push: Push): void {
+    this.subscribers.set(addr, push);
+    this.disconnectedAt.delete(addr);
+    this.store.setConnected(addr, true);
+    const s = this.store.getSession(addr);
+    if (s && (s.status === "starting" || s.status === "gone" || s.status === "unknown")) {
+      this.store.setStatus(addr, "idle", "attach");
+    }
+    this.kick();
+  }
+
+  detach(addr: string, push: Push): void {
+    if (this.subscribers.get(addr) !== push) return;
+    this.subscribers.delete(addr);
+    this.store.setConnected(addr, false);
+    this.disconnectedAt.set(addr, Date.now());
+  }
+
+  /** Look up the session behind a tmux pane (used by harness hooks). */
+  sessionForPane(pane: string, socket: string | null): Session | null {
+    const candidates = this.store.listSessions().filter((s) => s.pane === pane && (socket === null || s.tmux === socket));
+    candidates.sort((a, b) => b.last_seen - a.last_seen);
+    return candidates[0] ?? null;
+  }
+
+  sessionForPid(pid: number): Session | null {
+    const c = this.store.listSessions().filter((s) => s.pid === pid);
+    c.sort((a, b) => b.last_seen - a.last_seen);
+    return c[0] ?? null;
+  }
+
+  reportStatus(addr: string, status: Status, source: string, extra?: { hsid?: string | null; transcript?: string | null }): void {
+    if (extra && (extra.hsid || extra.transcript)) this.store.setHarnessSession(addr, extra.hsid ?? null, extra.transcript ?? null);
+    const changed = this.store.setStatus(addr, status, source);
+    if (changed) {
+      this.store.audit("status", addr, { status, source });
+      this.kick();
+    }
+  }
+
+  /**
+   * Resolve a target written as "name", "project/name", "@role",
+   * "project/@role" or "human". Bare names prefer the sender's project,
+   * then any unique live match.
+   */
+  resolveTarget(target: string, from: string | null, allowUnknown = false): string {
+    const t = target.trim();
+    if (t === HUMAN) return t;
+    const ownProject = from && from !== HUMAN ? splitAddr(from).project : null;
+    const roleMatch = /^(?:([^/@]+)\/)?@(.+)$/.exec(t);
+    if (roleMatch) {
+      const project = roleMatch[1] ? sanitizeName(roleMatch[1], "project") : ownProject;
+      const role = roleMatch[2]!.trim().toLowerCase();
+      const holders = this.store
+        .members(project ?? undefined)
+        .filter((m) => (m.role ?? "").toLowerCase() === role && m.addr !== from)
+        .filter((m) => this.store.getSession(m.addr)?.status !== "gone");
+      if (holders.length === 1) return holders[0]!.addr;
+      if (holders.length > 1) throw new AbxError("ambiguous", `role "${role}" is held by ${holders.map((h) => h.addr).join(", ")}; pick one`);
+      throw new AbxError("unknown_recipient", `no live session has role "${role}"${project ? ` in ${project}` : ""} (see abx_peers)`, 404);
+    }
+    if (t.includes("/")) {
+      const { project, name } = splitAddr(t);
+      sanitizeName(project, "project");
+      sanitizeName(name, "name");
+      return t;
+    }
+    sanitizeName(t, "name");
+    if (ownProject) {
+      const own = `${ownProject}/${t}`;
+      if (this.store.getSession(own)) return own;
+    }
+    const matches = this.store.sessionsByName(t).filter((s) => s.status !== "gone");
+    if (matches.length === 1) return matches[0]!.addr;
+    if (matches.length > 1) {
+      throw new AbxError("ambiguous", `"${t}" matches ${matches.map((m) => m.addr).join(", ")}; use project/name`);
+    }
+    const all = this.store.sessionsByName(t);
+    if (all.length === 1) return all[0]!.addr;
+    if (allowUnknown && ownProject) return `${ownProject}/${t}`;
+    if (allowUnknown) return `default/${t}`;
+    throw new AbxError("unknown_recipient", `no session named "${t}" (see abx_peers)`, 404);
+  }
+
+  // ---------------- messaging ----------------
+
+  /** `project/*`: one notice to every live session of a project. */
+  broadcast(inp: SendInput, project: string): { message: Message; recipient: Session | null; note: string; fanout: string[] } {
+    if ((inp.kind ?? "request") !== "notify") {
+      throw new AbxError("bad_kind", `"${project}/*" reaches every session of ${project}; use it with kind=notify (send requests to one session)`);
+    }
+    const targets = this.store.listSessions().filter((s) => s.project === project && s.addr !== inp.from);
+    if (!targets.length) throw new AbxError("unknown_recipient", `no live session in ${project}; tell the human instead`, 404);
+    const sent = targets.map((t) => this.send({ ...inp, to: t.addr }));
+    return { ...sent[0]!, note: `notice sent to ${sent.length} session(s) of ${project}: ${sent.map((x) => x.message.to_addr).join(", ")}`, fanout: sent.map((x) => x.message.id) };
+  }
+
+  send(inp: SendInput): { message: Message; recipient: Session | null; note: string } {
+    const from = inp.from;
+    const fan = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\/\*$/.exec((inp.to ?? "").trim());
+    if (fan && inp.kind !== "reply") return this.broadcast(inp, fan[1]!);
+    if (from !== HUMAN && !this.store.getSession(from)) throw new AbxError("unknown_sender", `sender ${from} is not registered`);
+    const kind: Kind = inp.kind ?? "request";
+    if (!["request", "reply", "notify"].includes(kind)) throw new AbxError("bad_kind", `kind must be request, reply or notify`);
+    const subject = (inp.subject ?? "").trim();
+    if (!subject) throw new AbxError("bad_subject", "subject is required");
+    if (subject.length > LIMITS.subjectChars) throw new AbxError("too_large", `subject over ${LIMITS.subjectChars} chars`);
+    const body = inp.body ?? "";
+    if (Buffer.byteLength(body) > LIMITS.bodyBytes) {
+      throw new AbxError("too_large", `body over ${LIMITS.bodyBytes} bytes; put large content in a file and pass it in refs`);
+    }
+    const refs = (inp.refs ?? []).map(String).slice(0, LIMITS.refs);
+
+    let parent: Message | null = null;
+    if (inp.reply_to) {
+      const pid = this.store.resolveId(inp.reply_to, "id");
+      parent = pid ? this.store.getMessage(pid) : null;
+      if (!parent) throw new AbxError("unknown_message", `no message ${inp.reply_to}`, 404);
+    }
+    let to: string;
+    if (kind === "reply") {
+      if (!parent) throw new AbxError("reply_needs_parent", "a reply needs reply_to (message id) or thread_id");
+      if (parent.kind === "notify") throw new AbxError("no_reply_to_notice", "notices cannot be replied to (no acks of acks)");
+      if (parent.to_addr !== from && parent.from_addr !== from) {
+        throw new AbxError("not_in_thread", `${from} is not part of thread ${parent.thread_id}`, 403);
+      }
+      to = parent.from_addr === from ? parent.to_addr : parent.from_addr;
+    } else {
+      to = this.resolveTarget(inp.to, from);
+    }
+
+    const g = this.graph();
+    const d = decide(g, from, to);
+    if (!d.allowed) {
+      this.store.audit("denied", from, { to, rule: d.rule, subject });
+      throw new AbxError("denied", `graph policy denies ${from} -> ${to}: ${d.rule}`, 403);
+    }
+    const hop = parent ? parent.hop + 1 : 1;
+    if (hop > LIMITS.maxHop) {
+      this.store.audit("hop_limit", from, { to, thread: parent?.thread_id });
+      this.notifyHuman(`thread ${parent?.thread_id} hit the hop limit (${LIMITS.maxHop}) between ${from} and ${to}`);
+      throw new AbxError("hop_limit", `thread is ${hop} hops long (limit ${LIMITS.maxHop}); stop and ask the human`);
+    }
+    if (from !== HUMAN) {
+      const sent = this.store.countSentSince(from, to, Date.now() - LIMITS.rateWindowMs);
+      if (sent >= LIMITS.ratePerEdge) {
+        this.store.audit("rate_limited", from, { to });
+        this.notifyHuman(`${from} -> ${to} hit the rate limit (${LIMITS.ratePerEdge}/10min)`);
+        throw new AbxError("rate_limited", `rate limit: ${sent} messages to ${to} in the last 10 minutes`, 429);
+      }
+      if (kind === "request" && this.store.openRequestsFrom(from) >= LIMITS.maxOpenRequests) {
+        throw new AbxError("too_many_open", `${from} has ${LIMITS.maxOpenRequests} unanswered requests`, 429);
+      }
+    }
+    const blocking = kind === "request" && !!inp.blocking;
+    if (blocking) {
+      const waits = this.store.openBlocking().map((m) => ({ from: m.from_addr, to: m.to_addr }));
+      const cycle = findWaitCycle(waits, from, to);
+      if (cycle) {
+        this.store.audit("deadlock", from, { to, cycle });
+        this.notifyHuman(`deadlock prevented: ${cycle.join(" -> ")}`);
+        throw new AbxError("deadlock", `blocking request would deadlock: ${cycle.join(" waits on ")}. Send a non-blocking request or resolve the open one first`, 409);
+      }
+    }
+    const now = Date.now();
+    const id = newId("m");
+    const ttl = inp.ttl_s && inp.ttl_s > 0 ? inp.ttl_s * 1000 : LIMITS.defaultTtlMs;
+    const msg: Message = {
+      id,
+      thread_id: parent ? parent.thread_id : newId("t"),
+      reply_to: parent?.id ?? null,
+      from_addr: from,
+      to_addr: to,
+      kind,
+      blocking,
+      subject,
+      body,
+      refs,
+      hop,
+      state: "queued",
+      created_at: now,
+      notified_at: null,
+      read_at: null,
+      acked_at: null,
+      answered_at: null,
+      expires_at: now + ttl,
+      delivered_via: null,
+    };
+    this.store.insertMessage(msg);
+    if (parent && kind === "reply") {
+      // a reply answers every open request addressed to the replier in this thread
+      for (const m of this.store.thread(parent.thread_id)) {
+        if (m.kind === "request" && m.to_addr === from && !m.answered_at) this.store.markAnswered(m.id);
+      }
+    }
+    this.store.audit("send", from, { id, to, kind, thread: msg.thread_id, rule: d.rule });
+    this.log(`${kind} ${id} ${from} -> ${to}: ${subject}`);
+    const recipient = to === HUMAN ? null : this.store.getSession(to);
+    const note = this.deliveryNote(recipient, to);
+    this.kick();
+    this.wakeWaiters();
+    return { message: this.store.getMessage(id)!, recipient, note };
+  }
+
+  private deliveryNote(r: Session | null, to: string): string {
+    if (to === HUMAN) return "queued for the human (abx inbox --as human)";
+    if (!r) return "recipient has not registered yet; the message waits until it does (or expires)";
+    if (r.status === "gone") return "recipient is gone; the message waits in case it comes back";
+    if (r.push && r.connected) return `pushed to ${r.addr} (${r.status}); it is delivered at its next turn if busy`;
+    if (r.status === "blocked") return `${r.addr} is waiting on its human; delivery happens when it is idle again`;
+    if (r.status === "working") return `${r.addr} is working; it will be told when it goes idle`;
+    return `${r.addr} is ${r.status}; delivering now`;
+  }
+
+  inbox(addr: string, limit = 20, markRead = true): Message[] {
+    const msgs = this.store.unread(addr).slice(0, limit);
+    if (markRead && msgs.length) {
+      this.store.markRead(
+        msgs.map((m) => m.id),
+        "inbox",
+      );
+      this.nudges.delete(addr);
+    }
+    return msgs.map((m) => this.store.getMessage(m.id)!);
+  }
+
+  ack(addr: string, ids: string[]): number {
+    const full = ids.map((i) => this.store.resolveId(i, "id")).filter((x): x is string => !!x);
+    return this.store.ack(addr, full);
+  }
+
+  /** Replies addressed to `addr` in a thread that it has not read yet. */
+  threadReplies(addr: string, threadId: string): Message[] {
+    return this.store.thread(threadId).filter((m) => m.to_addr === addr && (m.state === "queued" || m.state === "notified"));
+  }
+
+  async wait(addr: string, threadIdIn: string, timeoutMs: number): Promise<Message[]> {
+    const threadId = this.store.resolveId(threadIdIn, "thread_id");
+    if (!threadId) throw new AbxError("unknown_thread", `no thread ${threadIdIn}`, 404);
+    const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 10 * 60 * 1000);
+    for (;;) {
+      const got = this.threadReplies(addr, threadId);
+      if (got.length) {
+        this.store.markRead(
+          got.map((m) => m.id),
+          "wait",
+        );
+        return got.map((m) => this.store.getMessage(m.id)!);
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) return [];
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(done, Math.min(left, 1000));
+        const self = this;
+        function done() {
+          clearTimeout(t);
+          self.waiters.delete(done);
+          resolve();
+        }
+        this.waiters.add(done);
+      });
+    }
+  }
+
+  private wakeWaiters(): void {
+    for (const w of [...this.waiters]) w();
+  }
+
+  /** Stop-hook delivery: hand over unread messages and mark them read. */
+  claimForHook(addr: string): Message[] {
+    const msgs = this.store.unread(addr);
+    if (msgs.length) {
+      this.store.markRead(
+        msgs.map((m) => m.id),
+        "stop-hook",
+      );
+      this.nudges.delete(addr);
+      this.store.audit("deliver", addr, { via: "stop-hook", ids: msgs.map((m) => m.id) });
+    }
+    return msgs.map((m) => this.store.getMessage(m.id)!);
+  }
+
+  notifyHuman(text: string): void {
+    this.log(`human notice: ${text}`);
+    if (!this.opts.tmux) return;
+    const sockets = new Set(this.store.listSessions().map((s) => s.tmux));
+    if (!sockets.size) sockets.add(null);
+    for (const sock of sockets) tmux.displayToClients(sock, `[ABX] ${text}`);
+  }
+
+  // ---------------- delivery + status loop ----------------
+
+  private kickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Schedule a delivery pass soon (coalesced). */
+  kick(): void {
+    if (this.kickTimer) return;
+    this.kickTimer = setTimeout(() => {
+      this.kickTimer = null;
+      void this.deliver();
+    }, 20);
+  }
+
+  async deliver(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const expired = this.store.expireOld();
+      for (const m of expired) this.store.audit("expired", m.to_addr, { id: m.id, from: m.from_addr });
+
+      const pending = this.store.pending();
+      const byRecipient = new Map<string, Message[]>();
+      for (const m of pending) {
+        if (!byRecipient.has(m.to_addr)) byRecipient.set(m.to_addr, []);
+        byRecipient.get(m.to_addr)!.push(m);
+      }
+      for (const [to, msgs] of byRecipient) {
+        if (to === HUMAN) {
+          for (const m of msgs) this.store.markNotified(m.id, "human");
+          this.notifyHuman(`${msgs.length} new message(s) for you from ${[...new Set(msgs.map((m) => m.from_addr))].join(", ")} (abx inbox --as human)`);
+          continue;
+        }
+        const r = this.store.getSession(to);
+        if (!r || r.status === "gone") continue;
+        const push = this.subscribers.get(to);
+        if (r.push && push) {
+          for (const m of msgs) {
+            if (push(m, frameMessage(m))) {
+              this.store.markNotified(m.id, "channel");
+              this.store.audit("deliver", to, { via: "channel", id: m.id });
+            }
+          }
+          continue;
+        }
+        await this.tryNudge(r, msgs.length, msgs.map((m) => m.from_addr), msgs);
+      }
+      // re-nudge idle sessions that were told but never read
+      for (const s of this.store.listSessions()) {
+        if (s.push && this.subscribers.has(s.addr)) continue;
+        const unread = this.store.unread(s.addr).filter((m) => m.state === "notified" && m.delivered_via === "tmux");
+        if (unread.length) await this.tryNudge(s, unread.length, unread.map((m) => m.from_addr), []);
+      }
+    } catch (e: any) {
+      this.log(`delivery error: ${e?.stack ?? e}`);
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async tryNudge(r: Session, count: number, from: string[], fresh: Message[]): Promise<void> {
+    if (!this.opts.tmux || !r.pane || r.status !== "idle") return;
+    const prev = this.nudges.get(r.addr);
+    const now = Date.now();
+    if (prev && fresh.length === 0) {
+      if (prev.count >= LIMITS.maxNudges || now - prev.at < LIMITS.nudgeCooldownMs) return;
+    }
+    if (prev && fresh.length > 0 && now - prev.at < 3000) return; // let the previous nudge land
+    const ref = { pane: r.pane, socket: r.tmux };
+    const ansi = tmux.capture(ref, true);
+    if (ansi == null) return;
+    // re-check state on the live screen right before typing
+    const info = tmux.paneInfo(ref);
+    const plain = tmux.capture(ref, false) ?? "";
+    const det = detectFor(r.harness, { text: plain, title: info?.title ?? "" });
+    if (det.state === "working" || det.state === "blocked") {
+      this.reportStatus(r.addr, det.state, `screen:${det.rule}`);
+      return;
+    }
+    const empty = promptIsEmpty(r.harness, ansi);
+    if (empty === false) {
+      this.log(`not nudging ${r.addr}: the prompt has text in it`);
+      return;
+    }
+    if (empty === null && r.harness !== "generic") {
+      this.log(`not nudging ${r.addr}: prompt not found on screen`);
+      return;
+    }
+    const ok = await tmux.typeLine(ref, nudgeText(count, from));
+    if (!ok) return;
+    this.nudges.set(r.addr, { at: now, count: (prev?.count ?? 0) + 1 });
+    for (const m of fresh) this.store.markNotified(m.id, "tmux");
+    this.store.audit("deliver", r.addr, { via: "tmux", count });
+    this.log(`nudged ${r.addr} (${count} unread)`);
+    // typing a prompt starts a turn
+    this.store.setStatus(r.addr, "working", "nudge");
+  }
+
+  /** Poll tmux panes and update status from the screen. */
+  pollStatus(): void {
+    const now = Date.now();
+    for (const s of this.store.listSessions()) {
+      if (!s.connected && s.pid && !pidAlive(s.pid)) {
+        // the agent process is gone (its pane id may already be reused)
+        this.reportStatus(s.addr, "gone", "agent-exited");
+        continue;
+      }
+      if (!this.opts.tmux) continue;
+      if (!s.pane) {
+        const since = this.disconnectedAt.get(s.addr);
+        if (!s.connected && since && now - since > LIMITS.goneAfterMs) this.reportStatus(s.addr, "gone", "disconnected");
+        continue;
+      }
+      const ref = { pane: s.pane, socket: s.tmux };
+      const info = tmux.paneInfo(ref);
+      if (!info) {
+        this.reportStatus(s.addr, "gone", "pane-closed");
+        this.store.setConnected(s.addr, false);
+        continue;
+      }
+      if (!s.connected && SHELLS.has(info.command)) {
+        // the agent exited and the pane is back at a shell
+        if (!this.disconnectedAt.has(s.addr)) this.disconnectedAt.set(s.addr, now);
+        if (now - this.disconnectedAt.get(s.addr)! > 3000) this.reportStatus(s.addr, "gone", "agent-exited");
+        continue;
+      }
+      this.meta.set(s.addr, { title: sessionTitle(info.title), owner: info.owner || null });
+      const text = tmux.capture(ref, false);
+      if (text == null) continue;
+      const det = detectFor(s.harness, { text, title: info.title });
+      if (det.state !== "unknown") this.reportStatus(s.addr, det.state, `screen:${det.rule}`);
+    }
+  }
+
+  /** Record what the pane shows (tests; pollStatus does it live). */
+  setPaneMeta(addr: string, rawTitle: string | null, owner: string | null = null): void {
+    this.meta.set(addr, { title: sessionTitle(rawTitle), owner });
+  }
+
+  private metaOf(s: Session): { title: string | null; owner: string | null } {
+    const known = this.meta.get(s.addr);
+    if (known) return known;
+    if (!this.opts.tmux || !s.pane) return { title: null, owner: null };
+    const info = tmux.paneInfo({ pane: s.pane, socket: s.tmux });
+    const m = { title: sessionTitle(info?.title), owner: info?.owner || null };
+    this.meta.set(s.addr, m);
+    return m;
+  }
+
+  private titleOf(s: Session): string | null {
+    return this.metaOf(s).title;
+  }
+
+  /**
+   * Claude Code's native SendMessage, checked before it runs (native_messages
+   * in projects.yaml): guard (default) applies the project graph and keeps the
+   * native transport, redirect sends ABX sessions through abx_send, allow lets
+   * everything through. Recipients ABX
+   * does not know (teammates inside one Claude Code session) always pass.
+   */
+  nativeCheck(from: string, to: string): { allowed: boolean; reason: string; to: string | null } {
+    const addr = this.resolveNative(to, from);
+    if (!addr) return { allowed: true, reason: "not an ABX session", to: null };
+    const g = this.graph();
+    const d = decide(g, from, addr);
+    if (g.native_messages === "redirect") {
+      return {
+        allowed: false,
+        to: addr,
+        reason:
+          `"${nativeName(to)}" is the ABX session ${addr}. Send it with abx_send(to="${addr}", subject, body) instead of SendMessage: ` +
+          `ABX checks the project graph, delivers when the peer is free, and keeps the thread for the user.` +
+          (d.allowed ? "" : ` Note: ${d.rule}.`),
+      };
+    }
+    if (g.native_messages === "guard" && !d.allowed) {
+      return {
+        allowed: false,
+        to: addr,
+        reason:
+          `ABX graph policy: ${from} may not message ${addr} (${d.rule}). If your project really uses or is used by ${splitAddr(addr).project}, ` +
+          `record it with abx_graph_change(op=relate, project="${splitAddr(addr).project}", relation=upstream|downstream|link, reason) and send again; otherwise ask the user.`,
+      };
+    }
+    return { allowed: true, reason: d.rule, to: addr };
+  }
+
+  /**
+   * End a helper session: close its pane. Allowed for the human, for the
+   * session that started the helper (spawn-peer.sh records it), and for the
+   * helper itself. A helper that is working or waiting on the human is left
+   * alone unless forced.
+   */
+  endSession(actor: string, target: string, force = false): { ended: string; note: string } {
+    const addr = this.resolveTarget(target, actor === HUMAN ? null : actor);
+    const s = this.store.getSession(addr);
+    if (!s) throw new AbxError("unknown_recipient", `no session ${addr}`, 404);
+    const owner = this.metaOf(s).owner;
+    if (actor !== HUMAN && !(owner && (actor === owner || actor === addr))) {
+      throw new AbxError(
+        "forbidden",
+        owner ? `${addr} is a helper of ${owner}; only it, the helper itself or the human ends it` : `${addr} is not a helper started with spawn-peer.sh; only the human ends it`,
+        403,
+      );
+    }
+    if (!force && actor !== addr && (s.status === "blocked" || s.status === "working")) {
+      throw new AbxError("busy", `${addr} is ${s.status}${s.status === "blocked" ? " (waiting on the human)" : ""}; wait, or ask the human (force with --force)`, 409);
+    }
+    if (s.pane && this.opts.tmux) tmux.killPane({ pane: s.pane, socket: s.tmux });
+    this.reportStatus(addr, "gone", `ended-by:${actor}`);
+    this.store.setConnected(addr, false);
+    this.store.audit("end", actor, { addr });
+    this.log(`${actor} ended ${addr}`);
+    return { ended: addr, note: `${addr} ended` };
+  }
+
+  /**
+   * Find the ABX session a native (Claude Code SendMessage) recipient names:
+   * an ABX address or name, or the harness's own session name (title).
+   */
+  resolveNative(to: string, from: string): string | null {
+    const name = nativeName(to);
+    if (!name || name === "*") return null;
+    try {
+      const addr = this.resolveTarget(name, from);
+      if (this.store.getSession(addr)) return addr;
+    } catch {}
+    const want = name.toLowerCase();
+    const hits = this.store.listSessions().filter((s) => s.addr !== from && (this.titleOf(s) ?? "").toLowerCase() === want);
+    return hits.length === 1 ? hits[0]!.addr : null;
+  }
+
+  /**
+   * A message that went over Claude Code's native SendMessage (seen by the
+   * PostToolUse hook). ABX did not carry it, but it records it so the log,
+   * traffic and graph show the real collaboration. A cross-project exchange
+   * between unrelated projects records a link (or proposes one, per
+   * agent_changes); the agents can refine it to upstream/downstream.
+   */
+  observeNative(from: string, to: string, subject: string, body: string): { recorded: boolean; to: string | null; relation?: string; note: string } {
+    const sender = this.store.getSession(from);
+    if (!sender) return { recorded: false, to: null, note: `${from} is not registered` };
+    const addr = this.resolveNative(to, from);
+    if (!addr) return { recorded: false, to: null, note: `no ABX session matches native recipient "${to}"` };
+    const now = Date.now();
+    const id = newId("m");
+    this.store.insertMessage({
+      id,
+      thread_id: newId("t"),
+      reply_to: null,
+      from_addr: from,
+      to_addr: addr,
+      kind: "notify",
+      blocking: false,
+      subject: (subject.trim() || "(native message)").slice(0, LIMITS.subjectChars),
+      body: body.slice(0, LIMITS.bodyBytes),
+      refs: [],
+      hop: 1,
+      state: "queued",
+      created_at: now,
+      notified_at: null,
+      read_at: null,
+      acked_at: null,
+      answered_at: null,
+      expires_at: null,
+      delivered_via: null,
+    });
+    // the harness delivered it: never deliver it again
+    this.store.markNotified(id, "native");
+    this.store.ack(addr, [id]);
+    this.store.audit("native", from, { id, to: addr, native_to: to });
+    this.log(`native ${id} ${from} -> ${addr}: ${subject}`);
+    let rel: string | undefined;
+    const other = splitAddr(addr).project;
+    if (other !== sender.project && relation(this.graph(), sender.project, other) === "none") {
+      try {
+        const r = this.relateProject(from, other, "link", `observed: native SendMessage ${from} -> ${addr}`);
+        rel = r.result === "proposed" ? `proposed link (${r.proposal})` : `link ${r.result}`;
+      } catch (e: any) {
+        this.log(`native relate failed: ${e?.message ?? e}`);
+      }
+    }
+    this.wakeWaiters();
+    return { recorded: true, to: addr, relation: rel, note: `recorded ${from} -> ${addr}${rel ? `; ${rel}` : ""}` };
+  }
+
+  // ---------------- views ----------------
+
+  peers(addr: string | null, includeGone = false): PeerRow[] {
+    const g = this.graph();
+    const members = new Map(this.store.members().map((m) => [m.addr, m]));
+    return this.store
+      .listSessions(includeGone)
+      .filter((s) => s.addr !== addr)
+      .map((s) => {
+        const d = addr ? decide(g, addr, s.addr) : { allowed: true, rule: "-", relation: "none" as Relation };
+        const m = members.get(s.addr);
+        return {
+          ...s,
+          can_send: d.allowed,
+          rule: d.rule,
+          relation: d.relation,
+          unread: this.store.unread(s.addr).length,
+          role: m?.role ?? null,
+          focus: m?.focus ?? null,
+          title: this.metaOf(s).title,
+          owner: this.metaOf(s).owner,
+        };
+      });
+  }
+
+  /** Everything the graph views need, in one snapshot. */
+  view(): GraphView {
+    const g = this.graph();
+    const sessions = this.peers(null, false);
+    const projects = new Set<string>([...projectNames(g), ...sessions.map((s) => s.project), ...this.store.teamProjects()]);
+    return {
+      graph: g,
+      file: this.opts.graphFile,
+      sessions,
+      teams: [...projects].sort().map((p) => this.team(p)),
+      traffic: this.store.traffic(Date.now() - TRAFFIC_WINDOW_MS),
+      waits: this.store.openBlocking().map((m) => ({ from: m.from_addr, to: m.to_addr, thread: m.thread_id })),
+      traffic_window_s: TRAFFIC_WINDOW_MS / 1000,
+      changes: this.store
+        .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "proposal"], Date.now() - 24 * 3600 * 1000)
+        .slice(-20),
+      proposals: this.store.listProposals("pending"),
+    };
+  }
+
+  /** What one session should know about its surroundings (abx_peers). */
+  context(addr: string) {
+    const g = this.graph();
+    const me = this.store.getSession(addr);
+    if (!me) throw new AbxError("unknown_sender", `${addr} is not registered`, 404);
+    const project = me.project;
+    const team = this.team(project);
+    const mine = team.members.find((m) => m.addr === addr);
+    const peers = this.peers(addr, false);
+    const reach = reachableProjects(g, project);
+    return {
+      me: { ...me, role: mine?.role ?? null, focus: mine?.focus ?? null },
+      project: { name: project, path: g.projects[project]?.path ?? null, declared: !!g.projects[project] },
+      upstream: reach.filter((r) => r.relation === "upstream").map((r) => r.project),
+      downstream: reach.filter((r) => r.relation === "downstream").map((r) => r.project),
+      links: reach.filter((r) => r.relation === "link").map((r) => r.project),
+      cross_project: g.cross_project,
+      team: { pattern: team.pattern, flows: team.flows },
+      teammates: peers.filter((p) => p.project === project),
+      reachable: peers.filter((p) => p.project !== project && p.can_send),
+      unreachable: peers.filter((p) => p.project !== project && !p.can_send).length,
+    };
+  }
+
+  close(): void {
+    this.store.close();
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e: any) {
+    return e?.code === "EPERM";
+  }
+}
+
+export function sanitizeName(s: string, what: string): string {
+  const t = s.trim();
+  if (!NAME_RE.test(t)) throw new AbxError("bad_name", `invalid ${what} "${s}" (letters, digits, . _ - ; max 64)`);
+  return t;
+}
+
+function shortHarness(h: Harness): string {
+  return h === "claude-code" ? "cc" : h === "antigravity" ? "agy" : h;
+}

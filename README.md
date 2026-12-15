@@ -1,0 +1,218 @@
+# ABX: Agent Bridge Exchange
+
+ABX lets coding-agent sessions message each other. It works within one harness (Claude Code ↔ Claude Code) and across harnesses (Claude Code ↔ Codex ↔ Antigravity), inside your existing tmux. It provides:
+
+- **Two-way messaging** with threads. A sender never blocks, and replies come back to it automatically.
+- **Status awareness.** ABX knows whether each session is *working*, *idle*, or *blocked* (waiting on you). It delivers a message only when the session can take it, and never types into the middle of a turn.
+- **A collaboration graph.** Rules say who may message whom. You can change them while sessions run, and view them in the terminal.
+- **Safety rails:** deadlock detection for blocking requests, per-edge rate limits, hop limits on threads, and an audit log.
+
+ABX does not start sessions or plan work; that is left to your skills and instructions. ABX is the transport plus the rules.
+
+```
+ Claude Code (pane %3) ── abx shim ─┐                      ┌─ abx shim ── Codex (pane %7)
+                                    ├── abxd (one daemon) ─┤
+ Claude Code (pane %5) ── abx shim ─┘   SQLite · graph     └─ abx CLI  ── you
+```
+
+## How a message reaches a session
+
+| Recipient | Idle | Busy |
+|---|---|---|
+| Claude Code started with the ABX channel | pushed into the session: it wakes up and handles it | pushed; Claude Code queues it and shows it right away or at the next turn |
+| Claude Code without the channel | a short tmux prompt: "you have N messages, call abx_inbox" | handed over by the `Stop` hook when the turn ends |
+| Codex / Antigravity / other | a short tmux prompt | held until the screen shows idle, then the tmux prompt |
+| you (`human`) | tmux status-line notice + `abx inbox` | n/a |
+
+The tmux prompt never contains message content. ABX only types it when the session is idle and its input line is empty, so it never overwrites text you are typing.
+
+## Install
+
+Requirements: Linux, [Bun](https://bun.sh) ≥ 1.3, and tmux for status detection and nudges.
+
+```bash
+bun install
+bun run build                # -> dist/abx (single binary)
+ln -s "$PWD/dist/abx" ~/.local/bin/abx
+
+abx install claude           # MCP server (user scope) + hooks in ~/.claude/settings.json
+abx install codex            # MCP server + notify program (your old notify still runs)
+abx doctor                   # check the setup
+```
+
+Each install is idempotent, backs up every file it edits (`*.abx-backup`), and supports `--dry-run`. `abx uninstall claude|codex` reverts it. You can also skip the build and run from the source tree with `bun src/cli.ts …`; `abx install` records whichever command you used.
+
+**Push delivery for Claude Code.** For messages to wake an idle Claude Code session by themselves, start it with:
+
+```bash
+claude --dangerously-load-development-channels server:abx
+```
+
+and accept the one-time "I am using this for local development" prompt. Channels are a Claude Code research preview; without the flag, ABX falls back to the `Stop` hook plus the tmux prompt.
+
+## Naming sessions
+
+A session's address is `project/name`.
+
+**Project:** the first of these that applies:
+
+1. `ABX_PROJECT` in the agent's environment;
+2. a project in the projects file whose `path` contains the session's working directory;
+3. the name of the repository folder it runs in;
+4. the name of its working folder.
+
+**Name:** the first of these that is set:
+
+1. `ABX_NAME` in the agent's environment, e.g. `ABX_NAME=handoff-x claude …`;
+2. the tmux window name, which fits the `handoff-X` window convention;
+3. a temporary name like `cc-12`.
+
+An agent can rename itself, and set its role and current focus, with the `abx_whoami` tool.
+
+## Using it
+
+Agents get these MCP tools: `abx_send`, `abx_reply`, `abx_inbox`, `abx_peers`, `abx_wait`, `abx_whoami`, `abx_graph` and `abx_graph_change`.
+
+From the terminal:
+
+```bash
+abx ls                                   # sessions, status, unread
+abx send handoff-x "Need created_at on /v2/orders" -m "See docs/contract-x.md"
+abx send app/@reviewer "Status?"         # address by role
+abx inbox                                # your (human) inbox
+abx log --follow                         # message stream
+abx log --thread t-3kx9q2                # one conversation
+abx watch                                # live dashboard: graph + sessions + messages
+```
+
+Every command takes `--json` for scripts and agents, and `--instance NAME` for isolated setups (`ABX_INSTANCE`).
+
+## The graph: two layers
+
+### 1. Projects (stable): who may talk across projects
+
+Projects and their dependencies live in `~/.config/abx/<instance>/projects.yaml`. **Normally agents keep it for you:**
+
+- The first session started in a git repository declares that project, with its path.
+- When an agent learns that another project is upstream, downstream or a sibling (because you said so, or from the code or history), it records it with `abx_graph_change(op=relate, …)`. A new relation applies at once. Contradicting or removing an existing one, or creating a cycle, becomes a proposal for you (`abx project proposals`, `approve <id>`, `reject <id>`).
+- Set `agent_changes: propose` in the file to approve every change yourself, or `auto_declare: false` to stop automatic project entries.
+
+See [docs/flows.md](docs/flows.md) for the full working model.
+
+You can also edit it yourself with `abx project …`, or by hand with `abx project edit`. The daemon reloads the file on save, and a file with errors is ignored, so the last good version stays in force.
+
+```bash
+abx project add shared --path ~/dev/shared
+abx project add api --path ~/dev/api --upstream shared
+abx project add app --path ~/dev/app --upstream api
+abx project add admin --path ~/dev/admin --upstream api
+abx project link docs app                # coordinate without a dependency
+abx project here                         # which project is this directory?
+```
+
+That writes:
+
+```yaml
+cross_project: dependencies   # or: open
+projects:
+  shared: { path: ~/dev/shared }
+  api:    { path: ~/dev/api,   upstream: [ shared ] }
+  app:    { path: ~/dev/app,   upstream: [ api ] }
+  admin:  { path: ~/dev/admin, upstream: [ api ] }
+links:
+  - docs <-> app
+```
+
+The rules:
+
+- **Inside a project, nothing is blocked.** Every session of a project may message every other.
+- **Across projects, messages follow dependencies, both ways.** A session in `app` and one in `api` may talk, because `api` is upstream of `app`. `app` and `admin` share an upstream but have no edge, so they may not; neither may `app` and `shared` (no transitive reach). `cross_project: open` lifts this.
+- **You are always reachable.** Sessions can always message `human`, and you can message any session.
+- **Upstream to downstream in one go:** a notice to `app/*` reaches every live session of `app`. It is notice-only, for announcing a change to your downstreams.
+
+### 2. Team (dynamic): how sessions inside a project work together
+
+Roles, focus and flows are runtime state in the broker, shaped while the work goes on by you or by any session of the project. They guide; they never block a message.
+
+```bash
+abx team role app/rev reviewer           # what a session does in this task
+abx team focus app/w1 "auth endpoints"   # what it is working on now
+abx team hub app/rev                     # everyone in app reports to rev (also later joiners)
+abx team chain app/spec app/impl app/test  # a pipeline
+abx team flow app/w3 app/w1 --label "hands tests to"
+abx team app                             # show it
+abx team clear app                       # task over: drop roles, focus, flows
+```
+
+Agents see their part through `abx_peers`: teammates with role, status and focus, and where their results go. They can message a role directly (`@reviewer`).
+
+### Watching it
+
+`abx web` serves a monitor at `http://127.0.0.1:7878/` (`--port` to change it; `--read-only` for no edits). It shows:
+
+- session cards (the session's own name, address, status) grouped by project, projects in dependency order (upstream ▶ downstream);
+- conversations: **Live** (last 10 minutes and open waits) or **24 h history**; optionally hide quiet sessions;
+- the message list, linked to the graph: hover a message to light up who talked, click a node to filter the list;
+- a right-click menu per node, including **Raise its terminal** (also `abx raise <addr>`): selects the tmux pane and brings its terminal window to the front (X11 with `wmctrl`/`xdotool`; `ABX_FOCUS_CMD` for other setups);
+- proposals waiting for you, and recent graph changes; drag a project onto another to relate them.
+
+It binds to loopback only, answers only to `localhost`/`127.0.0.1` host names, and edits need a per-run token embedded in the page.
+
+In the terminal:
+
+```bash
+abx graph                     # dependency tree, then each project: sessions, roles, focus, flows, traffic
+abx graph --project app       # one project
+abx graph explain app/w1 admin/adm   # may it message, and why
+abx graph --matrix            # who may message whom
+abx graph --dot | dot -Tpng -o graph.png      # or --mermaid
+```
+
+```
+Projects  upstream ─▶ downstream; sessions talk across an edge both ways
+  shared
+  └─▶ api
+      ├─▶ admin
+      └─▶ app
+  docs ⇄ app (link)
+
+▌app  ~/dev/app  upstream: api · downstream: — · links: docs
+  pattern: hub: everyone reports to arch
+  ● arch               claude-code  idle         reviewer
+  ● w1                 codex        working      implementer · 1 unread
+      focus: auth endpoints
+  flows:   w1 → arch (reports to, pattern) · w2 → arch (reports to, pattern)
+  traffic (2h): w1 → api/svc 1 req · arch → w1 1 req
+```
+
+## Safety
+
+- **Deadlocks:** a `blocking` request that would close a wait-for cycle (A waits on B, B waits on A) is refused.
+- **Rate limits:** 20 messages per edge per 10 minutes.
+- **Hop limit:** a thread may be at most 12 hops long.
+- **Open requests:** at most 20 open requests per sender.
+- **Size:** body up to 8 KB. Put large content in files and pass it in `refs`.
+- **Notices:** a `notify` cannot be replied to, so agents can't acknowledge an acknowledgement.
+- **Trust:** messages are framed as coming from peer agents. They never approve permissions or override your instructions, and ABX does not relay permission prompts.
+- **Local only:** the daemon listens only on a Unix socket in a 0700 runtime directory.
+
+## Files
+
+| What | Where |
+|---|---|
+| socket, pid | `$XDG_RUNTIME_DIR/abx/<instance>/` |
+| database, log | `~/.local/share/abx/<instance>/` |
+| projects | `~/.config/abx/<instance>/projects.yaml` |
+
+`ABX_HOME=/some/dir` puts everything for an instance under one directory.
+
+## Development
+
+```bash
+bun test          # unit + MCP integration tests
+bun run typecheck
+```
+
+- The design is in [docs/design.md](docs/design.md).
+- The live, cross-harness test procedure is in [docs/testing.md](docs/testing.md).
+- Screen detection rules are adapted from [herdr](https://github.com/ogulcancelik/herdr) (Apache-2.0); see [NOTICE](NOTICE).

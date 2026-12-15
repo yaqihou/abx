@@ -1,0 +1,430 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AbxError, Broker, LIMITS } from "../src/daemon/broker.ts";
+
+let dir: string;
+const dirs: string[] = [];
+let b: Broker;
+
+function mk(graph?: string): Broker {
+  dir = mkdtempSync(join(tmpdir(), "abx-broker-"));
+  dirs.push(dir);
+  const gf = join(dir, "projects.yaml");
+  if (graph) writeFileSync(gf, graph);
+  return new Broker(join(dir, "abx.db"), { graphFile: gf, tmux: false });
+}
+
+function reg(name: string, project = "default", push = false) {
+  return b.register({ name, project, harness: "claude-code", push, pid: Math.floor(Math.random() * 1e6) });
+}
+
+function code(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof AbxError) return e.code;
+    throw e;
+  }
+  return "ok";
+}
+
+beforeEach(() => {
+  b = mk();
+});
+afterEach(() => {
+  b.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe("registration", () => {
+  test("names and projects", () => {
+    const s = reg("app");
+    expect(s.addr).toBe("default/app");
+    expect(s.status).toBe("starting");
+  });
+  test("temporary names", () => {
+    const s = b.register({ harness: "codex", pane: "%42" });
+    expect(s.addr).toBe("default/codex-42");
+    expect(s.temporary).toBe(true);
+  });
+  test("a live name is suffixed instead of stolen", () => {
+    const first = b.register({ name: "app", harness: "codex", pid: 1 });
+    b.attach(first.addr, () => true);
+    const second = b.register({ name: "app", harness: "codex", pid: 2 });
+    expect(second.addr).toBe("default/app-2");
+  });
+  test("same process re-registering keeps its name", () => {
+    const first = b.register({ name: "app", harness: "codex", pid: 7 });
+    b.attach(first.addr, () => true);
+    expect(b.register({ name: "app", harness: "codex", pid: 7 }).addr).toBe("default/app");
+  });
+  test("bad names rejected", () => {
+    expect(code(() => b.register({ name: "has space", harness: "codex" }))).toBe("bad_name");
+  });
+});
+
+describe("liveness", () => {
+  test("a session whose agent process died is gone", () => {
+    const s = b.register({ name: "ghost", harness: "codex", pid: 2 ** 22 + 12345 });
+    b.pollStatus();
+    expect(b.store.getSession(s.addr)!.status).toBe("gone");
+    const alive = b.register({ name: "me", harness: "codex", pid: process.pid });
+    b.pollStatus();
+    expect(b.store.getSession(alive.addr)!.status).not.toBe("gone");
+  });
+});
+
+describe("messaging", () => {
+  test("send, inbox, reply, answered", () => {
+    reg("a");
+    reg("b");
+    const r = b.send({ from: "default/a", to: "b", subject: "need api", body: "please add created_at", blocking: true });
+    expect(r.message.to_addr).toBe("default/b");
+    expect(r.message.state).toBe("queued");
+    const inbox = b.inbox("default/b");
+    expect(inbox.length).toBe(1);
+    expect(inbox[0]!.state).toBe("read");
+    expect(b.inbox("default/b").length).toBe(0);
+    const rep = b.send({ from: "default/b", to: "", kind: "reply", reply_to: r.message.id, subject: "Re: need api", body: "done" });
+    expect(rep.message.to_addr).toBe("default/a");
+    expect(rep.message.thread_id).toBe(r.message.thread_id);
+    expect(rep.message.hop).toBe(2);
+    expect(b.store.getMessage(r.message.id)!.answered_at).not.toBeNull();
+    expect(b.store.openBlocking().length).toBe(0);
+  });
+
+  test("notices cannot be replied to", () => {
+    reg("a");
+    reg("b");
+    const n = b.send({ from: "default/a", to: "b", subject: "fyi", kind: "notify" });
+    expect(code(() => b.send({ from: "default/b", to: "", kind: "reply", reply_to: n.message.id, subject: "ok" }))).toBe("no_reply_to_notice");
+  });
+
+  test("outsiders cannot reply in a thread", () => {
+    reg("a");
+    reg("b");
+    reg("c");
+    const m = b.send({ from: "default/a", to: "b", subject: "q" });
+    expect(code(() => b.send({ from: "default/c", to: "", kind: "reply", reply_to: m.message.id, subject: "x" }))).toBe("not_in_thread");
+  });
+
+  test("unknown recipient and ambiguity", () => {
+    reg("a", "m1");
+    reg("x", "m1");
+    reg("x", "m2");
+    expect(code(() => b.send({ from: "m1/a", to: "nobody", subject: "s" }))).toBe("unknown_recipient");
+    // bare name prefers the sender's project
+    expect(b.send({ from: "m1/a", to: "x", subject: "s" }).message.to_addr).toBe("m1/x");
+  });
+
+  test("size limits", () => {
+    reg("a");
+    reg("b");
+    expect(code(() => b.send({ from: "default/a", to: "b", subject: "s", body: "x".repeat(LIMITS.bodyBytes + 1) }))).toBe("too_large");
+    expect(code(() => b.send({ from: "default/a", to: "b", subject: "" }))).toBe("bad_subject");
+  });
+
+  test("human inbox", () => {
+    reg("a");
+    b.send({ from: "default/a", to: "human", subject: "help", body: "stuck" });
+    expect(b.inbox("human").length).toBe(1);
+  });
+
+  test("stop-hook claim marks read", () => {
+    reg("a");
+    reg("b");
+    b.send({ from: "default/a", to: "b", subject: "one" });
+    b.send({ from: "default/a", to: "b", subject: "two" });
+    expect(b.claimForHook("default/b").length).toBe(2);
+    expect(b.claimForHook("default/b").length).toBe(0);
+  });
+
+  test("wait returns the reply", async () => {
+    reg("a");
+    reg("b");
+    const m = b.send({ from: "default/a", to: "b", subject: "q" });
+    setTimeout(() => b.send({ from: "default/b", to: "", kind: "reply", reply_to: m.message.id, subject: "a", body: "42" }), 100);
+    const got = await b.wait("default/a", m.message.thread_id, 3000);
+    expect(got.length).toBe(1);
+    expect(got[0]!.body).toBe("42");
+  });
+
+  test("wait times out", async () => {
+    reg("a");
+    reg("b");
+    const m = b.send({ from: "default/a", to: "b", subject: "q" });
+    const t0 = Date.now();
+    expect((await b.wait("default/a", m.message.thread_id, 300)).length).toBe(0);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
+  });
+});
+
+describe("push delivery", () => {
+  test("push sessions get messages through their subscriber", async () => {
+    reg("a");
+    const s = reg("b", "default", true);
+    const got: string[] = [];
+    b.attach(s.addr, (m) => (got.push(m.id), true));
+    const r = b.send({ from: "default/a", to: "b", subject: "hello" });
+    await b.deliver();
+    expect(got).toEqual([r.message.id]);
+    expect(b.store.getMessage(r.message.id)!.state).toBe("notified");
+    expect(b.store.getMessage(r.message.id)!.delivered_via).toBe("channel");
+  });
+});
+
+describe("safety", () => {
+  test("cross-project policy follows dependencies", () => {
+    b.close();
+    b = mk(`projects:\n  app: { upstream: [api] }\n  admin: { upstream: [api] }\n  api: {}\n`);
+    reg("a", "app");
+    reg("s", "api");
+    reg("x", "admin");
+    expect(code(() => b.send({ from: "app/a", to: "api/s", subject: "x" }))).toBe("ok");
+    expect(code(() => b.send({ from: "api/s", to: "app/a", subject: "x" }))).toBe("ok");
+    expect(code(() => b.send({ from: "app/a", to: "admin/x", subject: "x" }))).toBe("denied");
+    expect(code(() => b.send({ from: "admin/x", to: "human", subject: "x" }))).toBe("ok");
+  });
+
+  test("deadlock prevention", () => {
+    reg("a");
+    reg("b");
+    reg("c");
+    b.send({ from: "default/a", to: "b", subject: "1", blocking: true });
+    b.send({ from: "default/b", to: "c", subject: "2", blocking: true });
+    expect(code(() => b.send({ from: "default/c", to: "a", subject: "3", blocking: true }))).toBe("deadlock");
+    // non-blocking is fine
+    expect(code(() => b.send({ from: "default/c", to: "a", subject: "3" }))).toBe("ok");
+  });
+
+  test("rate limit", () => {
+    reg("a");
+    reg("b");
+    for (let i = 0; i < LIMITS.ratePerEdge; i++) b.send({ from: "default/a", to: "b", subject: `n${i}`, kind: "notify" });
+    expect(code(() => b.send({ from: "default/a", to: "b", subject: "one more", kind: "notify" }))).toBe("rate_limited");
+  });
+
+  test("hop limit stops ping-pong", () => {
+    reg("a");
+    reg("b");
+    let last = b.send({ from: "default/a", to: "b", subject: "ping" }).message;
+    let err = "ok";
+    for (let i = 0; i < 20 && err === "ok"; i++) {
+      const from = last.to_addr;
+      err = code(() => {
+        last = b.send({ from, to: "", kind: "reply", reply_to: last.id, subject: "pong" }).message;
+      });
+    }
+    expect(err).toBe("hop_limit");
+    expect(last.hop).toBe(LIMITS.maxHop);
+  });
+
+  test("project changes are the human's", () => {
+    reg("w", "app");
+    expect(code(() => b.projectChange("app/w", { op: "depend", project: "app", upstream: "api" }))).toBe("forbidden");
+    expect(b.projectChange("human", { op: "depend", project: "app", upstream: "api" }).changed).toBe(true);
+    expect(b.graph().projects.app!.upstream).toEqual(["api"]);
+  });
+});
+
+describe("projects", () => {
+  test("project derived from declared path, repo root, or explicit", () => {
+    b.close();
+    b = mk(`projects:\n  web: { path: /w/mono/web }\n`);
+    expect(b.register({ name: "a", harness: "codex", cwd: "/w/mono/web/src", root: "/w/mono" }).addr).toBe("web/a");
+    expect(b.register({ name: "b", harness: "codex", cwd: "/w/other/src", root: "/w/other" }).addr).toBe("other/b");
+    expect(b.register({ name: "c", harness: "codex", project: "zed", cwd: "/w/mono/web" }).addr).toBe("zed/c");
+    expect(code(() => b.register({ name: "d", harness: "codex", project: "bad name" }))).toBe("bad_name");
+  });
+});
+
+describe("native Claude Code messages", () => {
+  test("session titles show in views and resolve native recipients", () => {
+    reg("CC", "desk");
+    reg("CC", "app");
+    b.setPaneMeta("app/CC", "✳ desk-helper");
+    b.setPaneMeta("desk/CC", "⠂ Claude Code");
+    const rows = b.view().sessions;
+    expect(rows.find((r) => r.addr === "app/CC")!.title).toBe("desk-helper");
+    expect(rows.find((r) => r.addr === "desk/CC")!.title).toBeNull();
+    expect(b.resolveNative("desk-helper [91f9a3]", "desk/CC")).toBe("app/CC");
+    expect(b.resolveNative("app/CC", "desk/CC")).toBe("app/CC");
+    expect(b.resolveNative("some-teammate", "desk/CC")).toBeNull();
+  });
+
+  test("observed native traffic is logged, never redelivered, and links unrelated projects", () => {
+    reg("CC", "desk");
+    reg("CC", "app");
+    b.setPaneMeta("app/CC", "✳ desk-helper");
+    const r = b.observeNative("desk/CC", "desk-helper [91f9a3]", "Ask about faces", "body");
+    expect(r.recorded).toBe(true);
+    expect(r.to).toBe("app/CC");
+    expect(b.store.unread("app/CC").length).toBe(0);
+    expect(b.view().traffic[0]).toMatchObject({ from: "desk/CC", to: "app/CC", notices: 1 });
+    expect(b.graph().links.map((l) => [l.a, l.b])).toEqual([["desk", "app"]]);
+    // already related: no second change
+    expect(b.observeNative("app/CC", "desk/CC", "reply", "").relation).toBeUndefined();
+    expect(b.observeNative("desk/CC", "nobody", "x", "").recorded).toBe(false);
+  });
+});
+
+describe("native SendMessage routing", () => {
+  test("redirect sends ABX sessions to abx_send; unknown names pass", () => {
+    b.close();
+    b = mk(`native_messages: redirect\n`);
+    reg("CC", "desk");
+    reg("CC", "app");
+    b.setPaneMeta("app/CC", "✳ desk-helper");
+    const r = b.nativeCheck("desk/CC", "desk-helper [91f9a3]");
+    expect(r.allowed).toBe(false);
+    expect(r.reason).toContain('abx_send(to="app/CC"');
+    expect(b.nativeCheck("desk/CC", "researcher").allowed).toBe(true);
+  });
+  test("guard (default) applies the graph; allow lets everything through", () => {
+    reg("CC", "desk");
+    reg("x", "desk");
+    reg("CC", "app");
+    expect(b.nativeCheck("desk/CC", "app/CC").allowed).toBe(false);
+    expect(b.nativeCheck("desk/CC", "x").allowed).toBe(true);
+    b.close();
+    b = mk(`native_messages: allow\n`);
+    reg("CC", "desk");
+    reg("CC", "app");
+    expect(b.nativeCheck("desk/CC", "app/CC").allowed).toBe(true);
+  });
+});
+
+describe("helper sessions", () => {
+  test("only the owner, the helper or the human ends a helper", () => {
+    reg("CC", "desk");
+    reg("CC", "app");
+    reg("faces", "app");
+    reg("other", "app");
+    b.setPaneMeta("app/faces", "✳ faces", "desk/CC");
+    b.setPaneMeta("app/CC", "✳ main");
+    expect(b.view().sessions.find((s) => s.addr === "app/faces")!.owner).toBe("desk/CC");
+    expect(code(() => b.endSession("app/other", "app/faces"))).toBe("forbidden");
+    expect(code(() => b.endSession("desk/CC", "app/CC"))).toBe("forbidden");
+    b.reportStatus("app/faces", "blocked", "test");
+    expect(code(() => b.endSession("desk/CC", "app/faces"))).toBe("busy");
+    expect(b.endSession("desk/CC", "app/faces", true).ended).toBe("app/faces");
+    expect(b.store.getSession("app/faces")!.status).toBe("gone");
+    expect(b.endSession("human", "app/CC").ended).toBe("app/CC");
+  });
+});
+
+describe("agents maintain the project graph", () => {
+  test("new relations apply; existing ones and cycles become proposals", () => {
+    reg("a", "app");
+    reg("s", "api");
+    reg("x", "shared");
+    expect(b.relateProject("app/a", "api", "upstream", "imports the client").result).toBe("applied");
+    expect(b.relateProject("app/a", "api", "upstream").result).toBe("exists");
+    expect(b.relateProject("api/s", "app", "downstream").result).toBe("exists");
+    const flip = b.relateProject("api/s", "app", "upstream");
+    expect(flip.result).toBe("proposed");
+    expect(b.relateProject("shared/x", "api", "downstream").result).toBe("applied");
+    // shared is upstream of api is upstream of app: app as upstream of shared would cycle
+    expect(b.relateProject("shared/x", "app", "upstream").result).toBe("proposed");
+    expect(b.unrelateProject("app/a", "api").result).toBe("proposed");
+    expect(b.unrelateProject("app/a", "zzz").result).toBe("none");
+    expect(b.store.listProposals("pending").length).toBe(3);
+    // the human rejects the flip and approves the removal
+    b.decideProposal(flip.proposal!, false);
+    const rm = b.store.listProposals("pending").find((p) => p.change.op === "undepend" && (p.change as any).project === "app")!;
+    expect(b.decideProposal(rm.id, true).changed).toBe(true);
+    expect(code(() => b.send({ from: "app/a", to: "api/s", subject: "x" }))).toBe("denied");
+    expect(b.view().changes.length).toBeGreaterThan(0);
+  });
+
+  test("agent_changes: propose", () => {
+    b.close();
+    b = mk(`agent_changes: propose\n`);
+    reg("a", "app");
+    expect(b.relateProject("app/a", "api", "link").result).toBe("proposed");
+  });
+
+  test("auto-declare on registration, folder-name collisions kept apart", () => {
+    const s1 = b.register({ name: "a", harness: "codex", root: "/w/one/svc", cwd: "/w/one/svc/src" });
+    const s2 = b.register({ name: "b", harness: "codex", root: "/w/two/svc", cwd: "/w/two/svc" });
+    expect(s1.project).toBe("svc");
+    expect(s2.project).toBe("svc-2");
+    expect(b.graph().projects.svc!.path).toBe("/w/one/svc");
+    expect(b.graph().projects["svc-2"]!.path).toBe("/w/two/svc");
+    // a later session in the first repository lands in the same project
+    expect(b.register({ name: "c", harness: "codex", root: "/w/one/svc", cwd: "/w/one/svc" }).project).toBe("svc");
+  });
+
+  test("project/* broadcast is notice-only", () => {
+    reg("a", "app");
+    reg("b1", "app");
+    reg("b2", "app");
+    const r = b.send({ from: "app/a", to: "app/*", subject: "heads up", kind: "notify" }) as any;
+    expect(r.fanout.length).toBe(2);
+    expect(code(() => b.send({ from: "app/a", to: "app/*", subject: "q" }))).toBe("bad_kind");
+    expect(code(() => b.send({ from: "app/a", to: "nobody/*", subject: "q", kind: "notify" }))).toBe("unknown_recipient");
+  });
+});
+
+describe("team", () => {
+  test("roles, @role addressing, focus", () => {
+    reg("rev", "app");
+    reg("w1", "app");
+    reg("w2", "app");
+    reg("other", "zzz");
+    b.teamChange("human", { op: "role", target: "app/rev", role: "reviewer" });
+    b.teamChange("app/w1", { op: "focus", target: "w1", focus: "auth endpoints" });
+    expect(b.send({ from: "app/w1", to: "@reviewer", subject: "done" }).message.to_addr).toBe("app/rev");
+    expect(b.send({ from: "human", to: "app/@reviewer", subject: "status?" }).message.to_addr).toBe("app/rev");
+    expect(code(() => b.send({ from: "app/w1", to: "@nobody", subject: "x" }))).toBe("unknown_recipient");
+    b.teamChange("human", { op: "role", target: "app/w2", role: "reviewer" });
+    expect(code(() => b.send({ from: "app/w1", to: "@reviewer", subject: "x" }))).toBe("ambiguous");
+    const ctx = b.context("app/w1");
+    expect(ctx.me.focus).toBe("auth endpoints");
+    expect(ctx.teammates.map((t) => `${t.name}:${t.role}`).sort()).toEqual(["rev:reviewer", "w2:reviewer"]);
+  });
+
+  test("only the project's sessions (or the human) shape its team", () => {
+    reg("rev", "app");
+    reg("w1", "app");
+    reg("other", "zzz");
+    expect(code(() => b.teamChange("zzz/other", { op: "role", target: "app/w1", role: "x" }))).toBe("forbidden");
+    expect(code(() => b.teamChange("app/w1", { op: "flow", a: "w1", b: "zzz/other" }))).toBe("cross_project_flow");
+    expect(b.teamChange("app/w1", { op: "flow", a: "w1", b: "rev", label: "sends drafts to" }).changed).toBe(true);
+    expect(b.teamChange("app/w1", { op: "flow", a: "w1", b: "rev", label: "sends drafts to" }).changed).toBe(false);
+  });
+
+  test("hub pattern covers sessions that join later; clear ends the task", () => {
+    reg("rev", "app");
+    reg("w1", "app");
+    b.teamChange("app/rev", { op: "pattern", kind: "hub", hub: "rev" });
+    reg("w2", "app");
+    expect(b.team("app").flows.map((f) => `${f.from}>${f.to}`).sort()).toEqual(["w1>rev", "w2>rev"]);
+    expect(b.context("app/w2").team.flows.some((f) => f.from === "w2" && f.to === "rev")).toBe(true);
+    b.teamChange("app/w1", { op: "role", target: "w1", role: "implementer" });
+    b.teamChange("human", { op: "clear", project: "app" });
+    expect(b.team("app").flows).toEqual([]);
+    expect(b.store.members("app")).toEqual([]);
+  });
+
+  test("rename carries role and focus", () => {
+    const s = reg("tmp", "app");
+    b.teamChange("human", { op: "role", target: "app/tmp", role: "tester" });
+    const n = b.register({ name: "qa", project: "app", harness: "claude-code", pid: s.pid, previous: s.addr });
+    expect(b.store.getMember(n.addr)?.role).toBe("tester");
+    expect(b.store.getMember(s.addr)).toBeNull();
+  });
+
+  test("view snapshot has both layers and traffic", () => {
+    b.close();
+    b = mk(`projects:\n  app: { upstream: [api] }\n  api: {}\n`);
+    reg("a", "app");
+    reg("s", "api");
+    b.send({ from: "app/a", to: "api/s", subject: "q" });
+    const v = b.view();
+    expect(v.teams.map((t) => t.project)).toEqual(["api", "app"]);
+    expect(v.traffic[0]).toMatchObject({ from: "app/a", to: "api/s", requests: 1 });
+  });
+});

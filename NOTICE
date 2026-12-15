@@ -1,0 +1,16 @@
+ABX (Agent Bridge Exchange)
+
+The screen-detection rules in src/detect/rules.ts and the rule model in
+src/detect/engine.ts are adapted from herdr's detection manifests
+(src/detect/manifests/{claude,codex,antigravity}.toml):
+
+  herdr — https://github.com/ogulcancelik/herdr
+  Licensed under the Apache License, Version 2.0
+  http://www.apache.org/licenses/LICENSE-2.0
+
+The rules were rewritten as JavaScript regular expressions and simplified;
+the evaluation engine is a new implementation.
+
+Design ideas on channel push (push only after MCP initialization, detect the
+channel flag on the parent Claude Code process, escape channel tags in message
+bodies) come from peerbus (https://github.com/nnemirovsky/peerbus, MIT).

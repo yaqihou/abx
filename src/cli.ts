@@ -1,0 +1,691 @@
+#!/usr/bin/env bun
+/**
+ * abx: Agent Bridge Exchange CLI. Same commands for humans and agents (--json everywhere).
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { paths, ensureDirs, type Paths } from "./paths.ts";
+import { api, ApiError, ensureDaemon, health } from "./client.ts";
+import { ago, frameInbox, messageLine } from "./format.ts";
+import { renderDependencyTree, renderDot, renderGraphText, renderMatrix, renderMermaid, type ViewData } from "./graph-render.ts";
+import { deriveProject, describeOp, downstreamOf, initGraphFile, linksOf, loadGraph, projectNames, upstreamOf } from "./graph.ts";
+import { describePattern, type TeamState } from "./team.ts";
+import { HUMAN, type Message, type Session } from "./types.ts";
+import { VERSION } from "./version.ts";
+
+const BOOL_FLAGS = new Set([
+  "json", "all", "both", "blocking", "follow", "peek", "dry-run", "matrix", "dot", "mermaid", "help", "h",
+  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only",
+]);
+
+interface Args {
+  pos: string[];
+  flags: Record<string, string | boolean | string[]>;
+}
+
+function parseArgs(argv: string[]): Args {
+  const pos: string[] = [];
+  const flags: Args["flags"] = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--") {
+      pos.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("--") || (a.startsWith("-") && a.length === 2 && isNaN(Number(a)))) {
+      let key = a.replace(/^--?/, "");
+      let val: string | boolean;
+      const eq = key.indexOf("=");
+      if (eq >= 0) {
+        val = key.slice(eq + 1);
+        key = key.slice(0, eq);
+      } else if (BOOL_FLAGS.has(key)) {
+        val = true;
+      } else {
+        val = argv[++i] ?? "";
+      }
+      key = ALIASES[key] ?? key;
+      const prev = flags[key];
+      if (key === "ref") flags[key] = [...((prev as string[]) ?? []), String(val)];
+      else flags[key] = val;
+    } else pos.push(a);
+  }
+  return { pos, flags };
+}
+
+const ALIASES: Record<string, string> = { m: "message", h: "help", i: "instance", k: "kind", t: "thread", r: "ref", n: "limit" };
+
+const HELP = `abx ${VERSION}: Agent Bridge Exchange, messaging between coding-agent sessions
+
+Usage: abx <command> [options]          (global: --instance NAME, --json)
+
+Sessions & messages
+  ls [--all]                         sessions with harness, status, pane, unread
+  send <to> <subject> [-m BODY] [--kind request|notify] [--ref R]... [--blocking] [--as ADDR]
+  reply <thread> -m BODY [--as ADDR]
+  inbox [--as ADDR] [--peek]         read messages (default: the human's inbox)
+  log [--thread T] [--addr A] [-n N] [--follow]
+  watch [--interval S]               live dashboard (graph + sessions + recent messages)
+  web [--port 7878] [--read-only]    monitor in the browser (127.0.0.1); edit the graph there
+  raise <addr>                       bring a session's terminal to the front (tmux pane + X11 window)
+  end <addr> [--force]               close a helper session (its owner, the helper itself, or you)
+  forget <addr>                      drop a session record
+
+Graph, layer 1: projects (stable; who may talk across projects)
+  project [ls]                       projects, dependencies and live sessions
+  project here                       which project this directory belongs to
+  project add <name> [--path P] [--upstream a,b]
+  project depend <project> <upstream>    <project> depends on <upstream>
+  project undepend <project> <upstream>
+  project link <a> <b> | unlink <a> <b>  non-dependency projects that may talk
+  project rm <name>
+  project edit | path | check        the YAML file (abxd reloads it on change)
+  project proposals | approve <id> | reject <id>   changes proposed by agents
+
+Graph, layer 2: team inside a project (dynamic; guides, never blocks)
+  team [<project>]                   roles, focus, flows, pattern
+  team role <session> <role>         ("" clears)
+  team focus <session> <text>
+  team flow <a> <b> [--label L]      a hands results to b
+  team unflow <a> <b>
+  team hub <session> [--both] [--label L]   everyone reports to <session>
+  team chain <a> <b> [<c>...]        a → b → c
+  team mesh <project>                drop the pattern (explicit flows stay)
+  team clear <project>               end of task: drop roles, focus, flows, pattern
+
+Views
+  graph [--project P] [--matrix|--dot|--mermaid|--json]
+  graph explain <from> <to>          may <from> message <to>, and why
+
+Daemon & setup
+  daemon start|stop|status|restart|run
+  install claude|codex [--dry-run]  wire the MCP server + hooks into a harness
+                                     (claude: also routes native SendMessage, see native_messages; codex: --hooks)
+  uninstall claude|codex [--dry-run]
+  doctor [<pane>] [--tmux SOCKET]    check setup; with a pane, show screen detection
+  whoami                             the ABX session of the current pane
+
+Internal
+  shim                               stdio MCP server (launched by the harness)
+  hook <event>                       harness hook entry point
+
+Addresses: "name", "project/name", "@role", "project/@role", or "human".
+Sessions of one project may all message each other; across projects only along
+a dependency (either direction) or a link. The human is always reachable.
+`;
+
+function out(json: boolean, data: unknown, text: () => string): void {
+  if (json) console.log(JSON.stringify(data, null, 2));
+  else console.log(text());
+}
+
+function color(a: Args): boolean {
+  return !a.flags["no-color"] && !!process.stdout.isTTY && !process.env.NO_COLOR;
+}
+
+async function client(p: Paths): Promise<void> {
+  await ensureDaemon(p);
+}
+
+function sessionRow(s: Session & { unread?: number; title?: string | null }): string {
+  const cols = [
+    s.addr.padEnd(28),
+    s.harness.padEnd(12),
+    s.status.padEnd(9),
+    (s.pane ?? "-").padEnd(6),
+    (s.push ? "push" : "nudge").padEnd(6),
+    `${s.unread ?? 0}`.padStart(3),
+    ago(s.status_at).padStart(5),
+    s.title ?? "",
+  ];
+  return cols.join(" ");
+}
+
+async function main(argv: string[]): Promise<number> {
+  const a = parseArgs(argv);
+  if (typeof a.flags.instance === "string") process.env.ABX_INSTANCE = a.flags.instance;
+  const json = !!a.flags.json;
+  const [cmd, ...rest] = a.pos;
+  if (!cmd || a.flags.help) {
+    console.log(HELP);
+    return 0;
+  }
+
+  switch (cmd) {
+    case "version":
+      console.log(VERSION);
+      return 0;
+
+    case "shim": {
+      const { runShim } = await import("./shim.ts");
+      await runShim();
+      return -1; // keep running
+    }
+
+    case "hook": {
+      const { runHook } = await import("./hook.ts");
+      return runHook(rest[0] ?? "", argv);
+    }
+
+    case "daemon":
+      return daemonCmd(rest[0] ?? "status", a);
+
+    case "ls": {
+      const p = paths();
+      await client(p);
+      const r = await api<{ peers: (Session & { unread: number })[] }>(p, "/peers", { addr: null, all: !!a.flags.all });
+      const list = r.peers;
+      out(json, list, () => {
+        if (!list.length) return "No sessions registered. Start an agent with the abx MCP server installed (abx install claude|codex).";
+        const head = ["ADDRESS".padEnd(28), "HARNESS".padEnd(12), "STATUS".padEnd(9), "PANE".padEnd(6), "DLVRY".padEnd(6), "UNR", "SINCE", "SESSION"].join(" ");
+        return [head, ...list.map(sessionRow)].join("\n");
+      });
+      return 0;
+    }
+
+    case "send": {
+      const [to, ...subj] = rest;
+      if (!to || !subj.length) throw new Error("usage: abx send <to> <subject> [-m body]");
+      const p = paths();
+      await client(p);
+      const from = await asAddr(p, a);
+      const body = await bodyArg(a);
+      const r = await api(p, "/send", {
+        from,
+        to,
+        subject: subj.join(" "),
+        body,
+        kind: (a.flags.kind as string) || (to.endsWith("/*") ? "notify" : "request"),
+        refs: (a.flags.ref as string[]) ?? [],
+        blocking: !!a.flags.blocking,
+      });
+      out(json, r, () => (r.fanout ? r.note : `sent ${r.message.id} (thread ${r.message.thread_id}) ${r.message.from_addr} -> ${r.message.to_addr}\n${r.note}`));
+      return 0;
+    }
+
+    case "reply": {
+      const [thread] = rest;
+      if (!thread) throw new Error("usage: abx reply <thread> -m body");
+      const p = paths();
+      await client(p);
+      const from = await asAddr(p, a);
+      const r = await api(p, "/reply", { from, thread_id: thread, body: await bodyArg(a), refs: (a.flags.ref as string[]) ?? [] });
+      out(json, r, () => `replied ${r.message.id} -> ${r.message.to_addr}\n${r.note}`);
+      return 0;
+    }
+
+    case "inbox": {
+      const p = paths();
+      await client(p);
+      const addr = typeof a.flags.as === "string" ? a.flags.as : HUMAN;
+      const r = await api<{ messages: Message[] }>(p, "/inbox", { addr, mark_read: !a.flags.peek, limit: Number(a.flags.limit ?? 50) });
+      out(json, r.messages, () => frameInbox(r.messages));
+      return 0;
+    }
+
+    case "whoami": {
+      const p = paths();
+      await client(p);
+      const { currentPane } = await import("./tmux.ts");
+      const ref = currentPane();
+      const r = await api<{ session: Session | null }>(p, "/whoami", ref ? { pane: ref.pane, tmux: ref.socket } : {});
+      out(json, r.session, () => (r.session ? `${r.session.addr} (${r.session.harness}, ${r.session.status})` : "This pane has no ABX session."));
+      return 0;
+    }
+
+    case "log": {
+      const p = paths();
+      await client(p);
+      const q = new URLSearchParams();
+      if (a.flags.thread) q.set("thread", String(a.flags.thread));
+      if (a.flags.addr) q.set("addr", String(a.flags.addr));
+      q.set("limit", String(a.flags.limit ?? 30));
+      const show = async (seen: Set<string>) => {
+        const r = await api<{ messages: Message[] }>(p, `/log?${q}`);
+        const fresh = r.messages.filter((m) => !seen.has(m.id + m.state));
+        for (const m of fresh) seen.add(m.id + m.state);
+        if (json) {
+          for (const m of fresh) console.log(JSON.stringify(m));
+        } else if (a.flags.thread && !a.flags.follow) {
+          for (const m of r.messages) {
+            console.log(messageLine(m));
+            if (m.body) console.log("    " + m.body.split("\n").join("\n    "));
+          }
+          return;
+        } else for (const m of fresh) console.log(messageLine(m));
+      };
+      const seen = new Set<string>();
+      await show(seen);
+      if (a.flags.follow) {
+        for (;;) {
+          await Bun.sleep(1000);
+          await show(seen);
+        }
+      }
+      return 0;
+    }
+
+    case "watch":
+      return watch(a);
+
+    case "web": {
+      const p = paths();
+      const { startWeb } = await import("./web/server.ts");
+      const port = Number(a.flags.port ?? process.env.ABX_WEB_PORT ?? 7878);
+      const readOnly = !!a.flags["read-only"];
+      const srv = await startWeb(p, { port, readOnly });
+      console.log(`ABX monitor: http://127.0.0.1:${srv.port}/  (instance ${p.instance}; ${readOnly ? "read-only" : "graph edits enabled"}; ctrl-c to stop)`);
+      return -1;
+    }
+
+    case "end": {
+      const p = paths();
+      await client(p);
+      if (!rest[0]) throw new Error("usage: abx end <project/name> [--force]");
+      const { currentPane } = await import("./tmux.ts");
+      const ref = currentPane();
+      const me = ref ? (await api<{ session: Session | null }>(p, "/whoami", { pane: ref.pane, tmux: ref.socket })).session : null;
+      const r = await api<{ ended: string; note: string }>(p, "/end", { actor: me?.addr ?? "human", target: rest[0], force: !!a.flags.force });
+      out(json, r, () => r.note);
+      return 0;
+    }
+
+    case "raise": {
+      const p = paths();
+      await client(p);
+      if (!rest[0]) throw new Error("usage: abx raise <project/name>");
+      const { raiseSession } = await import("./focus.ts");
+      const r = await raiseSession(p, rest[0]);
+      out(json, r, () => r.note);
+      return r.ok ? 0 : 1;
+    }
+
+    case "forget": {
+      const p = paths();
+      await client(p);
+      if (!rest[0]) throw new Error("usage: abx forget <project/name>");
+      await api(p, "/forget", { addr: rest[0] });
+      console.log(`forgot ${rest[0]}`);
+      return 0;
+    }
+
+    case "graph":
+      return graphCmd(rest, a);
+
+    case "project":
+    case "projects":
+      return projectCmd(rest, a);
+
+    case "team":
+      return teamCmd(rest, a);
+
+    case "install":
+    case "uninstall": {
+      const { install } = await import("./install.ts");
+      return install(cmd, rest[0] ?? "", { dryRun: !!a.flags["dry-run"], native: !!a.flags.native, hooks: !!a.flags.hooks });
+    }
+
+    case "doctor": {
+      const { doctor } = await import("./install.ts");
+      return doctor(rest[0], json, typeof a.flags.tmux === "string" ? a.flags.tmux : null);
+    }
+
+    case "audit": {
+      const p = paths();
+      await client(p);
+      const r = await api(p, `/audit?limit=${a.flags.limit ?? 50}`);
+      out(json, r.audit, () =>
+        r.audit
+          .map((e: any) => `${new Date(e.ts).toLocaleTimeString([], { hour12: false })} ${e.event.padEnd(12)} ${e.actor ?? "-"} ${JSON.stringify(e.detail)}`)
+          .join("\n"),
+      );
+      return 0;
+    }
+
+    default:
+      console.error(`unknown command "${cmd}"\n`);
+      console.log(HELP);
+      return 2;
+  }
+}
+
+async function asAddr(p: Paths, a: Args): Promise<string> {
+  if (typeof a.flags.as === "string") return a.flags.as;
+  // inside an agent pane: send as that session; otherwise as the human
+  const { currentPane } = await import("./tmux.ts");
+  const ref = currentPane();
+  if (ref) {
+    const r = await api<{ session: Session | null }>(p, "/whoami", { pane: ref.pane, tmux: ref.socket });
+    if (r.session && r.session.status !== "gone") return r.session.addr;
+  }
+  return HUMAN;
+}
+
+async function bodyArg(a: Args): Promise<string> {
+  const m = a.flags.message;
+  if (m === "-" || (m === undefined && !process.stdin.isTTY && a.flags.stdin)) return await Bun.stdin.text();
+  return typeof m === "string" ? m : "";
+}
+
+async function daemonCmd(sub: string, a: Args): Promise<number> {
+  const p = paths();
+  switch (sub) {
+    case "run": {
+      const { runDaemon } = await import("./daemon/server.ts");
+      await runDaemon();
+      return -1;
+    }
+    case "start": {
+      await ensureDaemon(p);
+      const h = await health(p);
+      console.log(`abxd running (instance ${h.instance}, pid ${h.pid}, socket ${p.socket})`);
+      return 0;
+    }
+    case "stop": {
+      if (!(await health(p))) {
+        console.log("abxd is not running");
+        return 0;
+      }
+      await api(p, "/shutdown", {}).catch(() => {});
+      for (let i = 0; i < 30 && (await health(p)); i++) await Bun.sleep(100);
+      console.log("abxd stopped");
+      return 0;
+    }
+    case "restart": {
+      await daemonCmd("stop", a);
+      return daemonCmd("start", a);
+    }
+    case "status": {
+      const h = await health(p);
+      out(!!a.flags.json, h ?? { running: false }, () =>
+        h ? `abxd ${h.version} running: instance ${h.instance}, pid ${h.pid}\n  socket ${p.socket}\n  graph  ${h.graph}\n  db     ${p.db}\n  log    ${p.logFile}` : `abxd not running (instance ${p.instance})`,
+      );
+      return h ? 0 : 1;
+    }
+    default:
+      throw new Error("usage: abx daemon start|stop|status|restart|run");
+  }
+}
+
+async function view(p: Paths): Promise<ViewData> {
+  return api<ViewData>(p, "/graph");
+}
+
+async function graphCmd(rest: string[], a: Args): Promise<number> {
+  const p = paths();
+  const sub = rest[0] ?? "show";
+  const json = !!a.flags.json;
+  switch (sub) {
+    case "show": {
+      await client(p);
+      const v = await view(p);
+      if (json) return out(true, v, () => ""), 0;
+      if (a.flags.dot) console.log(renderDot(v));
+      else if (a.flags.mermaid) console.log(renderMermaid(v));
+      else if (a.flags.matrix) console.log(renderMatrix(v, { color: color(a) }));
+      else console.log(renderGraphText(v, { color: color(a), project: typeof a.flags.project === "string" ? a.flags.project : null }));
+      return 0;
+    }
+    case "explain":
+    case "can": {
+      const [, x, y] = rest;
+      if (!x || !y) throw new Error("usage: abx graph explain <from> <to>");
+      await client(p);
+      const from = x === HUMAN ? HUMAN : (await api<{ to: string }>(p, "/check", { from: HUMAN, to: x })).to;
+      const r = await api(p, "/check", { from, to: y });
+      out(json, { from, ...r }, () => `${from} -> ${r.to}: ${r.allowed ? "allowed" : "denied"} (${r.rule})`);
+      return r.allowed ? 0 : 1;
+    }
+    case "edit":
+    case "path":
+    case "check":
+    case "link":
+    case "unlink":
+    case "proposals":
+    case "approve":
+    case "reject":
+      return projectCmd(rest, a);
+    default:
+      throw new Error(`unknown graph command "${sub}" (show, explain; projects: abx project; teams: abx team)`);
+  }
+}
+
+async function projectCmd(rest: string[], a: Args): Promise<number> {
+  const p = paths();
+  const sub = rest[0] ?? "ls";
+  const json = !!a.flags.json;
+  const edit = async (change: Record<string, unknown>) => {
+    await client(p);
+    const r = await api(p, "/project/edit", { actor: HUMAN, change });
+    out(json, r, () => (r.changed ? `ok: ${describeOp(change as any)}` : "no change"));
+    return 0;
+  };
+  switch (sub) {
+    case "ls": {
+      await client(p);
+      const v = await view(p);
+      const g = v.graph;
+      const names = [...new Set([...projectNames(g), ...v.sessions.map((s) => s.project)])].sort();
+      const rows = names.map((n) => ({
+        project: n,
+        declared: !!g.projects[n],
+        path: g.projects[n]?.path ?? null,
+        upstream: upstreamOf(g, n),
+        downstream: downstreamOf(g, n),
+        links: linksOf(g, n),
+        sessions: v.sessions.filter((s) => s.project === n).map((s) => s.name),
+      }));
+      out(json, { file: v.file, cross_project: g.cross_project, projects: rows }, () =>
+        [
+          ...renderDependencyTree(g, names, color(a)),
+          "",
+          ...rows.map(
+            (r) =>
+              `${r.project.padEnd(20)} ${(r.declared ? (r.path ?? "(no path)") : "(not declared)").padEnd(36)} sessions: ${r.sessions.join(", ") || "-"}`,
+          ),
+          "",
+          `file: ${v.file} · cross-project: ${g.cross_project}`,
+        ].join("\n"),
+      );
+      return 0;
+    }
+    case "here": {
+      const { repoRoot } = await import("./shim.ts");
+      const cwd = process.cwd();
+      const r = deriveProject(loadGraph(p.graph), { project: process.env.ABX_PROJECT, root: repoRoot(cwd), cwd });
+      out(json, r, () => `${r.project}  (${r.how})`);
+      return 0;
+    }
+    case "add": {
+      const name = rest[1];
+      if (!name) throw new Error("usage: abx project add <name> [--path P] [--upstream a,b]");
+      const path = typeof a.flags.path === "string" ? a.flags.path : null;
+      const upstream = typeof a.flags.upstream === "string" ? a.flags.upstream.split(",").map((x) => x.trim()).filter(Boolean) : [];
+      return edit({ op: "add", project: name, path, upstream });
+    }
+    case "rm":
+    case "remove":
+      if (!rest[1]) throw new Error("usage: abx project rm <name>");
+      return edit({ op: "remove", project: rest[1] });
+    case "depend":
+    case "undepend":
+      if (!rest[1] || !rest[2]) throw new Error(`usage: abx project ${sub} <project> <upstream>`);
+      return edit({ op: sub, project: rest[1], upstream: rest[2] });
+    case "link":
+    case "unlink":
+      if (!rest[1] || !rest[2]) throw new Error(`usage: abx project ${sub} <a> <b>`);
+      return edit({ op: sub, a: rest[1], b: rest[2] });
+    case "path":
+      console.log(p.graph);
+      return 0;
+    case "edit": {
+      ensureDirs(p);
+      initGraphFile(p.graph);
+      const editor = process.env.VISUAL || process.env.EDITOR || "vi";
+      spawnSync(editor, [p.graph], { stdio: "inherit" });
+      const g = loadGraph(p.graph);
+      for (const w of g.warnings) console.error(`warning: ${w}`);
+      if (g.errors.length) {
+        console.error(`projects file has errors (abxd keeps the previous version):\n  ${g.errors.join("\n  ")}`);
+        return 1;
+      }
+      console.log("projects file ok");
+      return 0;
+    }
+    case "check": {
+      const g = loadGraph(p.graph);
+      if (!existsSync(p.graph)) {
+        console.log(`no projects file at ${p.graph} yet (abx project add ...)`);
+        return 0;
+      }
+      for (const w of g.warnings) console.error(`warning: ${w}`);
+      if (g.errors.length) {
+        console.error(g.errors.join("\n"));
+        return 1;
+      }
+      const deps = Object.values(g.projects).reduce((n, x) => n + x.upstream.length, 0);
+      console.log(`ok: ${Object.keys(g.projects).length} project(s), ${deps} dependenc${deps === 1 ? "y" : "ies"}, ${g.links.length} link(s)`);
+      return 0;
+    }
+    case "proposals": {
+      await client(p);
+      const r = await api(p, "/proposals?state=pending");
+      out(json, r.proposals, () =>
+        r.proposals.length
+          ? r.proposals.map((x: any) => `${x.id}  ${x.from_addr}: ${describeOp(x.change)}${x.reason ? `  (${x.reason})` : ""}`).join("\n")
+          : "no pending proposals",
+      );
+      return 0;
+    }
+    case "approve":
+    case "reject": {
+      if (!rest[1]) throw new Error(`usage: abx project ${sub} <proposal-id>`);
+      await client(p);
+      const r = await api(p, "/project/decide", { id: rest[1], decision: sub === "approve" ? "approve" : "reject" });
+      console.log(`${sub === "approve" ? "approved" : "rejected"} ${rest[1]}${r.changed ? " (projects file updated)" : ""}`);
+      return 0;
+    }
+    default:
+      throw new Error(`unknown project command "${sub}"`);
+  }
+}
+
+function renderTeam(t: TeamState, v: ViewData, c: boolean): string {
+  const lines = [`${c ? "\x1b[1m" : ""}${t.project}${c ? "\x1b[0m" : ""}  pattern: ${describePattern(t.pattern)}`];
+  const live = new Map(v.sessions.filter((s) => s.project === t.project).map((s) => [s.addr, s]));
+  if (!t.members.length) lines.push("  (no sessions)");
+  for (const m of t.members) {
+    const s = live.get(m.addr);
+    lines.push(`  ${m.name.padEnd(18)} ${(s ? s.status : "not running").padEnd(12)} ${(m.role ?? "-").padEnd(14)} ${m.focus ?? ""}`);
+  }
+  if (t.flows.length) {
+    lines.push("  flows:");
+    for (const f of t.flows) lines.push(`    ${f.from} → ${f.to}  (${f.label}${f.source === "pattern" ? ", from pattern" : ""})`);
+  }
+  return lines.join("\n");
+}
+
+async function teamCmd(rest: string[], a: Args): Promise<number> {
+  const p = paths();
+  await client(p);
+  const sub = rest[0];
+  const json = !!a.flags.json;
+  const actor = typeof a.flags.as === "string" ? a.flags.as : HUMAN;
+  const label = typeof a.flags.label === "string" ? a.flags.label : null;
+  const edit = async (change: Record<string, unknown>) => {
+    const r = await api(p, "/team/edit", { actor, change });
+    out(json, r, () => `${r.changed ? "ok" : "no change"}: ${r.note}`);
+    return 0;
+  };
+  const need = (n: number, usage: string) => {
+    if (rest.length < n + 1) throw new Error(`usage: abx team ${usage}`);
+  };
+  switch (sub) {
+    case undefined:
+    case "ls":
+    case "show": {
+      const v = await view(p);
+      const want = sub ? rest[1] : undefined;
+      const teams = v.teams.filter((t) => (want ? t.project === want : t.members.length || t.flows.length));
+      out(json, teams, () => (teams.length ? teams.map((t) => renderTeam(t, v, color(a))).join("\n\n") : "no teams yet (sessions appear here once they register)"));
+      return 0;
+    }
+    case "role":
+      need(2, "role <session> <role>");
+      return edit({ op: "role", target: rest[1], role: rest.slice(2).join(" ") });
+    case "focus":
+      need(2, "focus <session> <text>");
+      return edit({ op: "focus", target: rest[1], focus: rest.slice(2).join(" ") });
+    case "flow":
+      need(2, "flow <a> <b> [--label L]");
+      return edit({ op: "flow", a: rest[1], b: rest[2], label });
+    case "unflow":
+      need(2, "unflow <a> <b>");
+      return edit({ op: "unflow", a: rest[1], b: rest[2] });
+    case "hub":
+      need(1, "hub <session> [--both] [--label L]");
+      return edit({ op: "pattern", kind: "hub", hub: rest[1], both: !!a.flags.both, label });
+    case "chain":
+      need(2, "chain <a> <b> [<c>...]");
+      return edit({ op: "pattern", kind: "chain", order: rest.slice(1), label });
+    case "mesh":
+      need(1, "mesh <project>");
+      return edit({ op: "pattern", kind: "mesh", project: rest[1] });
+    case "clear":
+      need(1, "clear <project>");
+      return edit({ op: "clear", project: rest[1] });
+    default: {
+      // `abx team <project>` shows one project
+      const v = await view(p);
+      const t = v.teams.find((x) => x.project === sub);
+      if (!t) throw new Error(`unknown team command or project "${sub}"`);
+      out(json, t, () => renderTeam(t, v, color(a)));
+      return 0;
+    }
+  }
+}
+
+async function watch(a: Args): Promise<number> {
+  const p = paths();
+  await client(p);
+  const interval = Number(a.flags.interval ?? 1) * 1000;
+  const c = color(a);
+  process.stdout.write("\x1b[?25l");
+  const restore = () => {
+    process.stdout.write("\x1b[?25h\n");
+    process.exit(0);
+  };
+  process.on("SIGINT", restore);
+  for (;;) {
+    try {
+      const [v, log] = await Promise.all([view(p), api<{ messages: Message[] }>(p, "/log?limit=12")]);
+      const lines = [
+        renderGraphText(v, { color: c }),
+        "",
+        c ? "\x1b[1mrecent messages\x1b[0m" : "recent messages",
+        ...(log.messages.length ? log.messages.map(messageLine) : ["  (none)"]),
+        "",
+        `${new Date().toLocaleTimeString([], { hour12: false })}  instance ${p.instance}  ·  ctrl-c to quit`,
+      ];
+      process.stdout.write("\x1b[H\x1b[2J" + lines.join("\n") + "\n");
+    } catch (e: any) {
+      process.stdout.write("\x1b[H\x1b[2J" + `abxd unreachable: ${e.message}\n`);
+    }
+    if (a.flags.once) return restore(), 0;
+    await Bun.sleep(interval);
+  }
+}
+
+if (import.meta.main) {
+  main(process.argv.slice(2))
+    .then((code) => {
+      if (code >= 0) process.exit(code);
+    })
+    .catch((e) => {
+      if (e instanceof ApiError) console.error(`abx: ${e.message} [${e.code}]`);
+      else console.error(`abx: ${e?.message ?? e}`);
+      process.exit(1);
+    });
+}
+
+export { main, parseArgs };

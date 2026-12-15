@@ -1,0 +1,27 @@
+{
+  "name": "abx",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit -p .",
+    "build": "bun build --compile src/cli.ts --outfile dist/abx",
+    "abx": "bun src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "yaml": "^2.9.1"
+  },
+  "version": "0.1.0",
+  "description": "Agent Bridge Exchange: messaging, status and a collaboration graph for coding-agent sessions (Claude Code, Codex, ...) in tmux",
+  "bin": {
+    "abx": "src/cli.ts"
+  }
+}
