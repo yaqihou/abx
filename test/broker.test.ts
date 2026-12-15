@@ -428,3 +428,21 @@ describe("team", () => {
     expect(v.traffic[0]).toMatchObject({ from: "app/a", to: "api/s", requests: 1 });
   });
 });
+
+describe("history for the web views", () => {
+  test("messagesSince returns the newest messages after a time, oldest first; status changes are audited", async () => {
+    reg("a");
+    reg("b");
+    b.send({ from: "default/a", to: "b", subject: "one", kind: "notify" });
+    await Bun.sleep(5);
+    const mid = Date.now();
+    await Bun.sleep(5);
+    b.send({ from: "default/a", to: "b", subject: "two", kind: "notify" });
+    b.send({ from: "default/b", to: "a", subject: "three", kind: "notify" });
+    expect(b.store.messagesSince(0).map((m) => m.subject)).toEqual(["one", "two", "three"]);
+    expect(b.store.messagesSince(mid).map((m) => m.subject)).toEqual(["two", "three"]);
+    expect(b.store.messagesSince(0, 2).map((m) => m.subject)).toEqual(["two", "three"]);
+    const reg2 = b.store.auditSince(["register"], 0);
+    expect(reg2.length).toBeGreaterThanOrEqual(2);
+  });
+});

@@ -22,6 +22,18 @@ const ZZZ_MS = 20 * 60 * 1000;
 let root: HTMLElement, stage: HTMLElement, svgEl: SVGSVGElement, sceneEl: SVGGElement, fxEl: SVGGElement, clockEl: HTMLElement;
 let FONT = "";
 let anonymize = false;
+/** Camera over the fitted office: wheel zooms around the pointer, dragging the floor pans, double-click resets. */
+const cam = { k: 1, x: 0, y: 0 };
+let camEl: SVGGElement;
+let pan: { x: number; y: number; cx: number; cy: number; moved?: boolean } | null = null;
+let justPanned = false;
+const applyCam = () => camEl.setAttribute("transform", `translate(${cam.x},${cam.y}) scale(${cam.k})`);
+function svgPoint(e: { clientX: number; clientY: number }) {
+  const m = svgEl.getScreenCTM();
+  if (!m) return { x: 0, y: 0 };
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+  return { x: p.x, y: p.y };
+}
 let showGone = false;
 /** World position of each person (desk centre), by address. */
 const seat = new Map<string, { x: number; y: number }>();
@@ -186,7 +198,7 @@ function renderScene() {
       <path d="M12,0 h${r.w - 24} a12,12 0 0 1 12,12 v${WALL_H - 12} h-${r.w} v-${WALL_H - 12} a12,12 0 0 1 12,-12z" fill="hsl(${hh} 28% 19%)"/>
       <rect x="0" y="${WALL_H - 3}" width="${r.w}" height="3" fill="hsl(${hh} 35% 28%)"/>
       <text class="of-room-name" x="18" y="25" style="fill:hsl(${hh} 70% 80%)">${esc(cut(isYou ? "YOUR OFFICE" : pName(r.project).toUpperCase(), Math.floor((r.w - 80) / 9.5)))}</text>
-      <text class="of-room-sub" x="18" y="41" style="fill:hsl(${hh} 25% 60%)">${esc(isYou ? "asks land here" : cut(pFull(r.project), Math.floor((r.w - 90) / 6.5)))}${!isYou && working ? ` · ${working} busy` : ""}</text>
+      <text class="of-room-sub" x="18" y="41" style="fill:hsl(${hh} 25% 60%)">${esc(isYou ? "asks land here" : anonymize ? `${r.sessions.length} ${r.sessions.length === 1 ? "person" : "people"}` : cut(pFull(r.project), Math.floor((r.w - 90) / 6.5)))}${!isYou && working ? ` · ${working} busy` : ""}</text>
       <g transform="translate(${r.w - 34},${WALL_H - 8})"><rect x="-8" y="-2" width="16" height="14" rx="3" fill="#7a5a44"/><path d="M0,-2 q-10,-10 -4,-22 q4,8 4,22 q2,-16 9,-20 q2,12 -9,20" fill="#4f9a63"/></g>
       ${isYou ? "" : `<g transform="translate(${r.w - 70},14)"><rect width="24" height="26" rx="2" fill="#e9e4d8" opacity=".85"/><path d="M4,7h16M4,12h12M4,17h14" stroke="#8a8172" stroke-width="1.5"/></g>`}`);
     const list = isYou ? [] : r.sessions;
@@ -373,11 +385,36 @@ export const officeView: ViewModule = {
         <label class="tog" title="generic names and subjects, for screenshots"><input type="checkbox" class="anon"> anonymize</label>
       </div><div class="office-stage"><svg aria-label="Office"><defs>
         <pattern id="tiles" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32,0 H0 V32" fill="none" stroke="#ffffff" stroke-opacity=".035"/></pattern>
-      </defs><g class="scene"></g><g class="fx"></g></svg></div>`;
+      </defs><g class="cam"><g class="scene"></g><g class="fx"></g></g></svg></div>`;
     stage = el.querySelector(".office-stage")!;
     svgEl = el.querySelector("svg")!;
     sceneEl = el.querySelector(".scene")!;
     fxEl = el.querySelector(".fx")!;
+    camEl = el.querySelector(".cam")!;
+    svgEl.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const p = svgPoint(e);
+      const k = Math.min(4, Math.max(0.5, cam.k * Math.exp(-e.deltaY * 0.0015)));
+      cam.x = p.x - ((p.x - cam.x) * k) / cam.k;
+      cam.y = p.y - ((p.y - cam.y) * k) / cam.k;
+      cam.k = k;
+      applyCam();
+    }, { passive: false });
+    svgEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || (e.target as Element).closest(".of-person")) return;
+      const p = svgPoint(e);
+      pan = { x: p.x, y: p.y, cx: cam.x, cy: cam.y };
+    });
+    addEventListener("pointermove", (e) => {
+      if (!pan) return;
+      const p = svgPoint(e);
+      // svgPoint is in viewBox units, independent of the camera
+      if (Math.hypot(p.x - pan.x, p.y - pan.y) > 4) pan.moved = true;
+      cam.x = pan.cx + (p.x - pan.x);
+      cam.y = pan.cy + (p.y - pan.y);
+      applyCam();
+    });
+    addEventListener("pointerup", () => { justPanned = !!pan?.moved; pan = null; });
     clockEl = el.querySelector(".replay-clock")!;
     FONT = "600 10.5px " + cssVar("--sans");
     const byaddr = el.querySelector(".byaddr") as HTMLInputElement;
@@ -396,6 +433,7 @@ export const officeView: ViewModule = {
     });
     el.querySelector(".rspeed")!.addEventListener("change", (e) => { if (replay) replay.speed = Number((e.target as HTMLSelectElement).value); });
     svgEl.addEventListener("click", (e) => {
+      if (justPanned) { justPanned = false; return; }
       const p = (e.target as Element).closest<SVGGElement>(".of-person");
       if (p?.dataset.addr && p.dataset.addr !== "human") {
         const sel = state.selected;
@@ -408,6 +446,7 @@ export const officeView: ViewModule = {
     });
     svgEl.addEventListener("dblclick", (e) => {
       const p = (e.target as Element).closest<SVGGElement>(".of-person");
+      if (!p) { cam.k = 1; cam.x = 0; cam.y = 0; return applyCam(); }
       if (p?.dataset.addr && p.dataset.addr !== "human" && !readOnly()) void raise(p.dataset.addr);
     });
     svgEl.addEventListener("contextmenu", (e) => {
