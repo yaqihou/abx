@@ -393,6 +393,14 @@ export class Store {
     return (rows as Row[]).map(toMessage).reverse();
   }
 
+  /** Messages created at or after a time, oldest first (the newest `limit` of them). */
+  messagesSince(since: number, limit = 500): Message[] {
+    const rows = this.db
+      .query(`SELECT * FROM messages WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?`)
+      .all(since, limit) as Row[];
+    return rows.map(toMessage).reverse();
+  }
+
   /** Open blocking requests: the wait-for graph edges (sender waits on recipient). */
   openBlocking(): Message[] {
     return (

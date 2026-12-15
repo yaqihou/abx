@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "test": "bun test",
-    "typecheck": "bunx tsc --noEmit -p .",
+    "typecheck": "bunx tsc --noEmit -p . && bunx tsc --noEmit -p src/web/ui",
     "build": "bun build --compile src/cli.ts --outfile dist/abx",
     "abx": "bun src/cli.ts"
   },

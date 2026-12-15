@@ -26,5 +26,7 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
-  }
+  },
+  // the browser side has its own config (DOM types): src/web/ui/tsconfig.json
+  "exclude": ["node_modules", "dist", "src/web/ui"]
 }

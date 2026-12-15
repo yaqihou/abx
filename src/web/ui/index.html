@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'">
+<title>ABX monitor</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <span class="brand" title="Agent Bridge Exchange">ABX</span>
+  <nav id="tabs" role="tablist"></nav>
+  <span style="flex:1"></span>
+  <span id="summary" class="chips"></span>
+  <span id="err"></span>
+  <span id="clock"></span>
+</header>
+<main id="views"></main>
+<div id="menu" hidden role="menu"></div>
+<div id="toast" hidden role="status"></div>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>

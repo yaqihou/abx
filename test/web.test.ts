@@ -43,13 +43,24 @@ describe("web monitor", () => {
     const log: any = await (await fetch(base + "/api/log")).json();
     expect(Array.isArray(log.messages)).toBe(true);
     expect((await fetch(base + "/api/view", { method: "POST" })).status).toBe(405);
-    expect(await (await fetch(base + "/")).text()).not.toContain("__ABX_TOKEN__");
+    // the page is static code: the token is not in it
+    const html = await (await fetch(base + "/")).text();
+    const js = /src="([^"]+\.js)"/.exec(html)?.[1];
+    expect(js).toBeTruthy();
+    expect((await fetch(base + js)).status).toBe(200);
+    // history views for the timeline and office
+    const day: any = await (await fetch(base + `/api/log?since=${Date.now() - 86400e3}`)).json();
+    expect(Array.isArray(day.messages)).toBe(true);
+    const audit: any = await (await fetch(base + `/api/audit?since=0&events=status,send`)).json();
+    expect(Array.isArray(audit.audit)).toBe(true);
     expect((await fetch(base + "/api/view", { headers: { host: "evil.example" } })).status).toBe(403);
   });
 
   test("graph edits need the page token and a local origin", async () => {
-    const html = await (await fetch(base + "/")).text();
-    const token = /const TOKEN = "([^"]+)"/.exec(html)![1]!;
+    const token = ((await (await fetch(base + "/api/token")).json()) as any).token as string;
+    expect(token.length).toBeGreaterThan(10);
+    expect((await fetch(base + "/api/token", { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    expect((await fetch(base + "/api/token", { headers: { host: "evil.example" } })).status).toBe(403);
     const edit = (body: unknown, headers: Record<string, string> = {}) =>
       fetch(base + "/api/edit", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     const depend = { kind: "project", change: { op: "depend", project: "app", upstream: "api" } };
@@ -75,6 +86,7 @@ describe("web monitor", () => {
     try {
       const r = await fetch(`http://127.0.0.1:${ro.port}/api/edit`, { method: "POST", headers: { "x-abx-token": "" }, body: "{}" });
       expect(r.status).toBe(405);
+      expect(((await (await fetch(`http://127.0.0.1:${ro.port}/api/token`)).json()) as any).token).toBe("");
     } finally {
       ro.stop(true);
     }

@@ -1,17 +1,17 @@
 /**
- * abx web: a local monitor. It serves one page, proxies two read-only views
- * from abxd, and (unless --read-only) a few graph edits made as the human.
- * The daemon itself stays on its Unix socket.
+ * abx web: a local monitor. It serves the page (src/web/ui, bundled by Bun
+ * from index.html: static code, no data), proxies read-only views from abxd,
+ * and (unless --read-only) a few graph edits made as the human. The daemon
+ * itself stays on its Unix socket.
  *
- * Edits are guarded against other web pages: loopback Host only, same-origin
- * Origin, and a per-run token in a custom header (which a cross-site request
- * cannot send without a CORS preflight that this server never approves).
+ * Data and edits are guarded against other web pages: loopback Host only
+ * (against DNS rebinding), same-origin Origin, and a per-run token that the
+ * page reads from /api/token (another origin cannot read that response: no
+ * CORS) and sends back in a custom header (which a cross-site request cannot
+ * send without a CORS preflight that this server never approves).
  */
 import { randomBytes } from "node:crypto";
-import PAGE_TEXT from "./page.html" with { type: "text" };
-
-// imported as text (Bun types it as an HTML bundle)
-const PAGE = PAGE_TEXT as unknown as string;
+import page from "./ui/index.html";
 import { api, ensureDaemon } from "../client.ts";
 import type { Paths } from "../paths.ts";
 import { raiseSession } from "../focus.ts";
@@ -45,10 +45,12 @@ export async function startWeb(p: Paths, opts: { port: number; host?: string; re
   await ensureDaemon(p);
   const hostname = opts.host ?? "127.0.0.1";
   const token = opts.readOnly ? "" : randomBytes(18).toString("base64url");
-  const page = PAGE.replace("__ABX_TOKEN__", token);
   return Bun.serve({
     hostname,
     port: opts.port,
+    development: process.env.ABX_WEB_DEV === "1",
+    // the page and its bundled scripts and styles: code only, the same for everyone
+    routes: { "/": page },
     async fetch(req) {
       if (!hostAllowed(req.headers.get("host"))) return new Response("forbidden host", { status: 403 });
       const url = new URL(req.url);
@@ -73,18 +75,27 @@ export async function startWeb(p: Paths, opts: { port: number; host?: string; re
       }
       if (req.method !== "GET") return new Response("method not allowed", { status: 405 });
       try {
+        const q = url.searchParams;
         switch (url.pathname) {
-          case "/":
-            return new Response(page, {
-              headers: {
-                "content-type": "text/html; charset=utf-8",
-                "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
-              },
-            });
+          case "/api/token":
+            if (req.headers.get("sec-fetch-site") === "cross-site") return new Response("forbidden", { status: 403 });
+            return json({ token, read_only: !token });
           case "/api/view":
             return json(await api(p, "/graph"));
-          case "/api/log":
-            return json(await api(p, `/log?limit=${Math.min(Number(url.searchParams.get("limit") ?? 60) || 60, 300)}`));
+          case "/api/log": {
+            const params = new URLSearchParams();
+            const thread = q.get("thread"), since = q.get("since");
+            if (thread) params.set("thread", thread);
+            else if (since) {
+              params.set("since", String(Number(since) || 0));
+              params.set("limit", String(Math.min(Number(q.get("limit") ?? 2000) || 2000, 5000)));
+            } else params.set("limit", String(Math.min(Number(q.get("limit") ?? 60) || 60, 300)));
+            return json(await api(p, `/log?${params}`));
+          }
+          case "/api/audit": {
+            const events = (q.get("events") ?? "status").split(",").filter((e) => /^[a-z_]+$/.test(e)).join(",") || "status";
+            return json(await api(p, `/audit?since=${Number(q.get("since")) || 0}&events=${events}`));
+          }
           default:
             return new Response("not found", { status: 404 });
         }

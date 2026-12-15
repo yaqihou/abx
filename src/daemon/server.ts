@@ -211,11 +211,21 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
             }
             const limit = Number(url.searchParams.get("limit") ?? 50);
             const addr = url.searchParams.get("addr") ?? undefined;
+            const since = url.searchParams.get("since");
+            if (since) return json({ messages: broker.store.messagesSince(Number(since) || 0, Math.min(limit || 500, 5000)) });
             return json({ messages: broker.store.recent(limit, addr) });
           }
 
-          case "GET /audit":
+          case "GET /audit": {
+            const since = url.searchParams.get("since");
+            if (since) {
+              const events = (url.searchParams.get("events") ?? "status").split(",").filter(Boolean);
+              const rows = broker.store.auditSince(events, Number(since) || 0);
+              const limit = Math.min(Number(url.searchParams.get("limit") ?? 5000) || 5000, 20000);
+              return json({ audit: rows.slice(-limit) });
+            }
             return json({ audit: broker.store.auditLog(Number(url.searchParams.get("limit") ?? 100)) });
+          }
 
           case "GET /graph":
             return json(broker.view());
