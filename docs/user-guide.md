@@ -56,6 +56,9 @@ Who works with whom. Projects are pills; their sessions are cards.
   History window (24 hours unless you chose another, in Live too): thicker
   with more messages, running when a message is under 90 s old, faded after
   an hour, red while someone waits on the other side. Hover it for the counts.
+  **desk lines** in the toolbar (`B`, shown when there are desks) turns off
+  every line between a desk and the others at once: desk lines, conversations,
+  waits and their moving dots. The blocks stay where they are.
 - **In layers a project is one block**: the pill on top, its sessions stacked
   under it. Drag the block (by the pill or a card) along its band; the others
   make room. A block you placed stays near that place (thicker outline) and
@@ -199,6 +202,7 @@ in force for the current tab.
 | `G` | Open or close the legend (Graph) |
 | `D` | Open or close the drawer of isolated projects (Graph) |
 | `F` | Fit the graph in the window (Graph) |
+| `B` | Desk lines on or off (Graph, when there are desks) |
 | `R` | Lay the graph out again (Graph) |
 
 ## From other devices, and Central Command

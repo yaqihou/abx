@@ -33,12 +33,14 @@ export interface Prefs {
   onCanvas: string[];
   /** Graph: where the user put a project, per layered layout: its lane and its place along it. */
   places: { lr: Record<string, { lane: number; at: number }>; td: Record<string, { lane: number; at: number }> };
+  /** Graph: no lines between desks and the others (desk exchanges, conversations, waits, moving dots). */
+  hideDesk: boolean;
   /** "system" follows prefers-color-scheme. */
   theme: "system" | "light" | "dark";
 }
 
 const DEFAULT_PREFS: Prefs = {
-  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, onCanvas: [], places: { lr: {}, td: {} }, theme: "system",
+  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, onCanvas: [], places: { lr: {}, td: {} }, hideDesk: false, theme: "system",
 };
 
 function loadPrefs(): Prefs {

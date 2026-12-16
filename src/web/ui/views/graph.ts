@@ -122,6 +122,8 @@ const LINES: { id: string; label: string; hint: string; sw: string; sub?: boolea
   { id: "owner", label: "helper started by", hint: "a one-off helper and the session that started it (dotted line)", sw: "e-owner" },
 ];
 const hiddenLines = () => new Set(state.prefs.hideLines);
+/** A line between a desk and another project (or you). */
+const crossesDesk = (a: string, b: string) => a !== b && (desks.has(a) || desks.has(b));
 
 const collapsed = () => new Set(state.prefs.collapsed);
 /** The node an address is drawn as: its session, its collapsed project, or a project-level sender. */
@@ -287,6 +289,8 @@ function updateGraph(v: View, log: Message[]) {
   for (const l of g.links) { names.add(l.a); names.add(l.b); }
   for (const s of v.sessions) names.add(s.project);
   desks = new Set(Object.values(g.projects).filter((p) => p.desk).map((p) => p.name));
+  const deskTog = root.querySelector<HTMLElement>(".gdesk-tog");
+  if (deskTog) deskTog.hidden = !desks.size;
   // desks stand outside the layers: their own relations do not place anything
   const deps = Object.values(g.projects).flatMap((p) => p.upstream.map((u) => [u, p.name] as const));
   const links = g.links.map((l) => [l.a, l.b] as const);
@@ -361,8 +365,13 @@ function updateGraph(v: View, log: Message[]) {
   for (const n of nodes.values()) n.fresh = false;
 
   const E: GEdge[] = [];
+  // "desk lines" off: no line from a desk to anyone outside it; the lines stay in the layout, so nothing moves
+  const deskOff = state.prefs.hideDesk && desks.size > 0;
+  const nodeProj = (id: string) => (id.startsWith("p:") ? id.slice(2) : nodes.get(id)?.s?.project ?? projOf(id));
   const add = (a: string | null, b: string | null, kind: string, len: number, str: number, extra: Partial<GEdge> = {}) => {
-    if (a && b && nodes.has(a) && nodes.has(b) && a !== b) E.push({ a, b, kind, len, str, off: hid.has(kind), ...extra });
+    if (!a || !b || !nodes.has(a) || !nodes.has(b) || a === b) return;
+    const off = hid.has(kind) || (deskOff && (kind === "desk" || ((kind === "talk" || kind === "wait") && crossesDesk(nodeProj(a), nodeProj(b)))));
+    E.push({ a, b, kind, len, str, off, ...extra });
   };
   if (!layered) for (const s of sessions) add(s.addr, "p:" + s.project, "member", 50 + nodes.get(s.addr)!.hw * 0.5, 0.7);
   for (const [u, d] of deps) add("p:" + u, "p:" + d, "dep", 280, 0.06, { cyc: L.cyclic.has(depKey(u, d)), against: L.back.has(depKey(u, d)) });
@@ -400,7 +409,8 @@ function updateGraph(v: View, log: Message[]) {
   if (nk !== nodeKey) { nodeKey = nk; alpha = Math.max(alpha, 0.7); }
   else if (ek !== edgeKey) alpha = Math.max(alpha, 0.25);
   edgeKey = ek;
-  liveMsgs = hid.has("talk") ? [] : log.filter((m) => now - m.created_at < PARTICLE_MS && !hid.has(m.kind) && nid(m.from_addr) && nid(m.to_addr));
+  liveMsgs = hid.has("talk") ? [] : log.filter((m) => now - m.created_at < PARTICLE_MS && !hid.has(m.kind) && nid(m.from_addr) && nid(m.to_addr)
+    && !(deskOff && crossesDesk(projOf(m.from_addr), projOf(m.to_addr))));
   (root.querySelector(".gempty") as HTMLElement).hidden = nodes.size > 0;
   syncCycles();
   renderDrawer(v);
@@ -726,6 +736,16 @@ const boxReach = (hw: number, hh: number, ux: number, uy: number) => Math.min(Ma
 const clusterOf = (id: string) => clusters.find((c) => c.p.id === id);
 const f1 = (x: number) => x.toFixed(1);
 
+/** A cubic curve: its path and a point along it. */
+function cubic(x1: number, y1: number, c1: number[], c2: number[], x2: number, y2: number) {
+  const [ax, ay] = c1 as [number, number], [bx, by] = c2 as [number, number];
+  const at = (t: number) => {
+    const u = 1 - t;
+    return { x: u * u * u * x1 + 3 * u * u * t * ax + 3 * u * t * t * bx + t * t * t * x2, y: u * u * u * y1 + 3 * u * u * t * ay + 3 * u * t * t * by + t * t * t * y2 };
+  };
+  return { d: `M${f1(x1)},${f1(y1)} C${f1(ax)},${f1(ay)} ${f1(bx)},${f1(by)} ${f1(x2)},${f1(y2)}`, at };
+}
+
 function edgePath(e: { a: string; b: string; kind: string; against?: boolean }) {
   const a = nodes.get(e.a)!, b = nodes.get(e.b)!;
   const straight = (x1: number, y1: number, x2: number, y2: number) => ({ d: `M${f1(x1)},${f1(y1)} L${f1(x2)},${f1(y2)}`, at: (t: number) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }) });
@@ -741,7 +761,7 @@ function edgePath(e: { a: string; b: string; kind: string; against?: boolean }) 
     const x2 = H ? b.x + o2 : b.x + off, y2 = H ? b.y + off : b.y + o2;
     const k = Math.max(50, Math.abs(H ? x2 - x1 : y2 - y1) * 0.5) * s;
     const c1 = H ? [x1 + k, y1] : [x1, y1 + k], c2 = H ? [x2 - k, y2] : [x2, y2 - k];
-    return { d: `M${f1(x1)},${f1(y1)} C${f1(c1[0]!)},${f1(c1[1]!)} ${f1(c2[0]!)},${f1(c2[1]!)} ${f1(x2)},${f1(y2)}`, at: (t: number) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }) };
+    return cubic(x1, y1, c1, c2, x2, y2);
   }
   if (layered && e.kind === "desk" && !(b.desk && a.desk)) {
     // out of the desk band: from the desk's side that faces the layers into the near side of the project
@@ -751,7 +771,7 @@ function edgePath(e: { a: string; b: string; kind: string; against?: boolean }) 
     const x2 = H ? mid(cb, b, true) : b.x + (cb?.box.l ?? -b.hw) - 3, y2 = H ? b.y + (cb?.box.t ?? -b.hh) - 3 : mid(cb, b, false);
     const k = Math.max(60, Math.abs(H ? y2 - y1 : x2 - x1) * 0.5);
     const c1 = H ? [x1, y1 + k] : [x1 + k, y1], c2 = H ? [x2, y2 - k] : [x2 - k, y2];
-    return { d: `M${f1(x1)},${f1(y1)} C${f1(c1[0]!)},${f1(c1[1]!)} ${f1(c2[0]!)},${f1(c2[1]!)} ${f1(x2)},${f1(y2)}`, at: (t: number) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }) };
+    return cubic(x1, y1, c1, c2, x2, y2);
   }
   if (layered && (e.kind === "link" || e.kind === "desk")) {
     // between the two blocks, edge to edge
@@ -807,7 +827,11 @@ function drawMessages() {
     const a = nid(m.from_addr), b = nid(m.to_addr);
     if (!a || !b || a === b) continue;
     const col = KIND_COLOR[m.kind] ?? "var(--note)";
-    const path = edgePath({ a, b, kind: "talk" });
+    // the conversation line is drawn from the smaller id to the larger: a message the other way rides it backwards,
+    // not a mirrored arc of its own
+    const flip = a > b;
+    const drawn = flip ? edgePath({ a: b, b: a, kind: "talk" }) : edgePath({ a, b, kind: "talk" });
+    const path = { at: (t: number) => drawn.at(flip ? 1 - t : t) };
     const age = now - m.created_at;
     // quick at first, then a slow reminder until the message is 20 s old
     const period = age < 6000 ? 1500 : 3000;
@@ -1285,6 +1309,12 @@ function setLine(id: string, show: boolean) {
   syncToolbar();
   rerender();
 }
+function setDeskLines(show: boolean) {
+  state.prefs.hideDesk = !show;
+  savePrefs();
+  syncToolbar();
+  rerender();
+}
 function setAllFolded(fold: boolean) {
   state.prefs.collapsed = fold ? [...new Set((state.view?.sessions ?? []).map((s) => s.project))] : [];
   savePrefs();
@@ -1317,6 +1347,8 @@ function syncToolbar() {
   root.querySelector(".gspan-wrap")!.classList.toggle("on", state.prefs.mode === "history");
   (root.querySelector(".gspan") as HTMLSelectElement).value = String(SPANS.some((s) => s[0] === state.prefs.span) ? state.prefs.span : DAY_MS);
   (root.querySelector(".quiet") as HTMLInputElement).checked = state.prefs.hideQuiet;
+  (root.querySelector(".deskon") as HTMLInputElement).checked = !state.prefs.hideDesk;
+  (root.querySelector(".gdesk-tog") as HTMLElement).hidden = !desks.size;
   for (const b of root.querySelectorAll<HTMLElement>("[data-layout]")) b.setAttribute("aria-pressed", String(b.dataset.layout === state.prefs.layout));
   const hid = hiddenLines();
   for (const c of root.querySelectorAll<HTMLInputElement>("input[data-line]")) c.checked = !hid.has(c.dataset.line!);
@@ -1429,6 +1461,7 @@ export const graphView: ViewModule = {
             <span class="gspan-wrap" title="everyone who talked in a longer window (H)"><span class="lbl">History</span><select class="gspan" aria-label="History window">${SPANS.map(([ms, label]) => `<option value="${ms}">${label}</option>`).join("")}</select></span>
           </span>
           <label class="tog" title="hide sessions that are idle and have no conversation in this view (Q)"><input type="checkbox" class="quiet"> hide quiet</label>
+          <label class="tog gdesk-tog" title="draw the lines between desks and the others: desk exchanges, conversations, waits and their moving dots (B)" hidden><input type="checkbox" class="deskon"> desk lines</label>
           <span class="seg" role="group" aria-label="Layout">
             <button data-layout="lr" title="layers from left to right: upstream projects on the left, the ones that use them to the right (Y)">layers →</button>
             <button data-layout="td" title="layers from top to bottom: upstream projects on top, the ones that use them below (Y)">layers ↓</button>
@@ -1510,6 +1543,7 @@ export const graphView: ViewModule = {
     span.addEventListener("change", () => { state.prefs.span = Number(span.value) || 0; state.prefs.mode = "history"; savePrefs(); syncToolbar(); rerender(); });
     el.querySelector(".gspan-wrap")!.addEventListener("pointerdown", () => { if (state.prefs.mode !== "history") setMode("history"); });
     span.addEventListener("focus", () => { if (state.prefs.mode !== "history") setMode("history"); });
+    el.querySelector(".deskon")!.addEventListener("change", (e) => setDeskLines((e.target as HTMLInputElement).checked));
     el.querySelector(".quiet")!.addEventListener("change", (e) => {
       state.prefs.hideQuiet = (e.target as HTMLInputElement).checked;
       savePrefs();
@@ -1594,6 +1628,7 @@ export const graphView: ViewModule = {
     if (k === "l") setMode("live");
     else if (k === "h") setMode("history");
     else if (k === "q") { state.prefs.hideQuiet = !state.prefs.hideQuiet; savePrefs(); syncToolbar(); autoFit = true; rerender(); }
+    else if (k === "b") { if (desks.size) setDeskLines(!!state.prefs.hideDesk); else return false; }
     else if (k === "r") relayout();
     else if (k === "y") setLayout(state.prefs.layout === "lr" ? "td" : state.prefs.layout === "td" ? "free" : "lr");
     else if (k === "f") autoFit = true;
@@ -1604,6 +1639,6 @@ export const graphView: ViewModule = {
     else return false;
     return true;
   },
-  shortcuts: [["L", "live: the last 10 minutes"], ["H", "history: the window chosen next to it"], ["Q", "hide quiet sessions"], ["Y", "layout: layers left to right, top to bottom, free"],
+  shortcuts: [["L", "live: the last 10 minutes"], ["H", "history: the window chosen next to it"], ["Q", "hide quiet sessions"], ["B", "desk lines on or off (when there are desks)"], ["Y", "layout: layers left to right, top to bottom, free"],
     ["C / E", "projects only / all sessions"], ["G", "open or close the legend"], ["D", "open or close the drawer of isolated projects"], ["F", "fit the graph in the window"], ["R", "lay the graph out again"]],
 };
