@@ -182,7 +182,7 @@ h3 .n { color: var(--faint); font-weight: 400; letter-spacing: 0; text-transform
     radial-gradient(820px 640px at 92% 88%, color-mix(in srgb, var(--talk) 9%, transparent), transparent 70%),
     radial-gradient(700px 520px at 70% 12%, color-mix(in srgb, var(--idle) 5%, transparent), transparent 70%),
     var(--bg); }
-.gcanvas svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.gcanvas > svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
 svg.dragging { cursor: grabbing; }
 /* glass: a translucent surface with a bright top edge, over a blurred backdrop */
 .glass, .gtools, .glegend, .gdrawer, .gdrawer-tab, .ghint {
@@ -234,7 +234,10 @@ svg.dragging { cursor: grabbing; }
 .kindtog.k-request { --kc: var(--req); } .kindtog.k-reply { --kc: var(--rep); } .kindtog.k-notify { --kc: var(--note); }
 .glegend .actions { margin-top: 7px; }
 .glegend .actions button { border-radius: 999px; background: color-mix(in srgb, var(--panel) 60%, transparent); }
-.sw { display: inline-block; width: 26px; height: 0; border-top: 2px solid; border-radius: 2px; flex: none; }
+/* a legend sample: a short line drawn with the graph's own edge class */
+.sw { display: inline-block; width: 30px; height: 8px; flex: none; overflow: visible; }
+.sw path { fill: none; stroke-linecap: round; }
+.sw .e-talk { stroke-width: 2; }
 /* the drawer: isolated projects wait behind a tab on the right edge, as a tree with their sessions */
 .gdrawer-tab { position: absolute; right: 0; top: 50%; translate: 0 -50%; z-index: 5; writing-mode: vertical-rl; display: flex; align-items: center; gap: 7px; padding: 14px 6px; border-radius: 12px 0 0 12px; border-right: 0; color: var(--dim); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; transition: right .2s ease-out, color .15s, padding .15s; }
 .gdrawer-tab:hover:not(:disabled) { background: var(--glass); color: var(--text); padding-right: 10px; border-color: var(--glass-line); }

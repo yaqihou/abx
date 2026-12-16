@@ -82,16 +82,17 @@ const horizontal = () => state.prefs.layout !== "td";
 const places = () => state.prefs.places[state.prefs.layout === "td" ? "td" : "lr"];
 
 /** The kinds of line the legend can hide. `sub` kinds are parts of the conversations. */
+/** `sw` is the class of the line in the graph, so the legend draws each sample with the graph's own stroke and dashes. */
 const LINES: { id: string; label: string; hint: string; sw: string; sub?: boolean }[] = [
-  { id: "dep", label: "dependency", hint: "the arrow points from the upstream project to the one that uses it", sw: "border-color:var(--dep)" },
-  { id: "link", label: "link", hint: "projects that may talk, without a dependency", sw: "border-color:var(--dep);border-top-style:dashed" },
-  { id: "talk", label: "conversation", hint: "sessions that talked to each other (thicker: more messages)", sw: "border-color:var(--talk)" },
+  { id: "dep", label: "dependency", hint: "the arrow points from the upstream project to the one that uses it (solid line)", sw: "e-dep" },
+  { id: "link", label: "link", hint: "projects that may talk, without a dependency (dashed line)", sw: "e-link" },
+  { id: "talk", label: "conversation", hint: "sessions that talked to each other (thicker: more messages)", sw: "e-talk" },
   { id: "request", label: "requests", hint: "count requests: one session asked another for something", sw: "", sub: true },
   { id: "reply", label: "replies", hint: "count replies: answers to requests", sw: "", sub: true },
   { id: "notify", label: "notices", hint: "count notices: change notices and other one-way messages", sw: "", sub: true },
-  { id: "wait", label: "open blocking request", hint: "a session waits on another right now", sw: "border-color:var(--wait);border-top-style:dotted" },
-  { id: "flow", label: "team flow", hint: "where a role's results go inside a project", sw: "border-color:var(--flow)" },
-  { id: "owner", label: "helper started by", hint: "a one-off helper and the session that started it", sw: "border-color:var(--flow);border-top-style:dotted" },
+  { id: "wait", label: "open blocking request", hint: "a session waits on another right now (running dots)", sw: "e-wait" },
+  { id: "flow", label: "team flow", hint: "where a role's results go inside a project (solid line)", sw: "e-flow" },
+  { id: "owner", label: "helper started by", hint: "a one-off helper and the session that started it (dotted line)", sw: "e-owner" },
 ];
 const hiddenLines = () => new Set(state.prefs.hideLines);
 
@@ -1261,7 +1262,8 @@ export const graphView: ViewModule = {
   hint: "who works with whom; edit project relations",
   mount(el) {
     root = el;
-    const lineRow = (l: (typeof LINES)[number]) => `<label title="${esc(l.hint)}"><input type="checkbox" data-line="${l.id}" checked><span class="sw" style="${l.sw}"></span>${esc(l.label)}</label>`;
+    const sample = (cls: string) => `<svg class="sw" viewBox="0 0 30 8" aria-hidden="true"><path class="${cls}" d="M2,4H28"/></svg>`;
+    const lineRow = (l: (typeof LINES)[number]) => `<label title="${esc(l.hint)}"><input type="checkbox" data-line="${l.id}" checked>${sample(l.sw)}${esc(l.label)}</label>`;
     el.innerHTML = `<div class="gcanvas"><svg aria-label="Collaboration graph"></svg>
         <div class="gtools toolbar">
           <span class="seg" role="group" aria-label="Which conversations to draw">
@@ -1287,8 +1289,10 @@ export const graphView: ViewModule = {
           <button class="glegend-head" type="button" title="the legend: tick a line to draw it (G)">Legend <span class="n"></span></button>
           <div class="glegend-body">
             ${LINES.filter((l) => l.id === "dep" || l.id === "link").map(lineRow).join("")}
-            <div class="row-dim"><span class="sw" style="border-color:var(--working);border-top-style:dashed"></span>dependencies in a circle</div>
+            <div class="row-dim">${sample("e-dep cyc")}dependency in a circle</div>
             ${lineRow(LINES.find((l) => l.id === "talk")!)}
+            <div class="row-dim">${sample("e-talk fresh")}running dashes: within 90 s</div>
+            <div class="row-dim">${sample("e-talk old")}dotted: over 1 h ago (History)</div>
             <div class="kinds" role="group" aria-label="Messages counted as conversation">${LINES.filter((l) => l.sub).map((l) => `<button type="button" class="kindtog k-${l.id}" data-line="${l.id}" aria-pressed="true" title="${esc(l.hint)}">${esc(l.label)}</button>`).join("")}</div>
             ${LINES.filter((l) => ["wait", "flow", "owner"].includes(l.id)).map(lineRow).join("")}
             <div class="sep"></div>

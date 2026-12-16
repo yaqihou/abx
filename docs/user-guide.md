@@ -57,6 +57,12 @@ Who works with whom. Projects are pills; their sessions are cards.
   that uses it (downstream): the direction changes and notices travel. In
   layers these arrows run behind the project blocks.
 - **Legend** (top right, `G`): explains the lines, and each row is a switch.
+  Each row shows a sample drawn like the line itself. A dependency is a
+  solid line and a link is dashed; amber dashes mark a dependency in a
+  circle. A conversation runs with moving dashes for 90 s after a message
+  and turns dotted when it is over an hour old (History). An open blocking
+  request is a line of running dots; a team flow is solid and "helper
+  started by" is dotted.
   Untick **conversation** to hide the purple lines between sessions (and the
   moving dots); the chips under it choose which messages count (requests,
   replies, notices). Dependencies, links, open blocking requests, team flows
