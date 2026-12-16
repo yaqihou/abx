@@ -1245,22 +1245,24 @@ export class Broker {
   }
 
   /**
-   * End a helper session: close its pane. Allowed for the human, for the
-   * session that started the helper (spawn-peer.sh records it), and for the
-   * helper itself. A helper that is working or waiting on the human is left
-   * alone unless forced.
+   * End a helper session: close its pane. Only helpers: a session ABX did not
+   * start (abx spawn records the owner on its pane) is the user's, and ABX
+   * never closes it, whoever asks, the human included: they close their own
+   * windows. A helper is ended by the human, the session that started it, or
+   * itself. One that is working or waiting on the human is left alone unless forced.
    */
   endSession(actor: string, target: string, force = false): { ended: string; note: string } {
     const addr = this.resolveTarget(target, actor === HUMAN ? null : actor);
     const s = this.store.getSession(addr);
     if (!s) throw new AbxError("unknown_recipient", `no session ${addr}`, 404);
     const owner = this.metaOf(s).owner;
-    if (actor !== HUMAN && !(owner && (actor === owner || actor === addr))) {
-      throw new AbxError(
-        "forbidden",
-        owner ? `${addr} is a helper of ${owner}; only it, the helper itself or the human ends it` : `${addr} is not a helper started with abx spawn; only the human ends it`,
-        403,
-      );
+    if (!owner) {
+      this.store.audit("end_refused", actor, { addr, why: "not a helper" });
+      throw new AbxError("forbidden", `${addr} is not a helper started with abx spawn; ABX never closes a session it did not start (close it yourself in its terminal)`, 403);
+    }
+    if (actor !== HUMAN && actor !== owner && actor !== addr) {
+      this.store.audit("end_refused", actor, { addr, why: "not its owner" });
+      throw new AbxError("forbidden", `${addr} is a helper of ${owner}; only it, the helper itself or the human ends it`, 403);
     }
     if (!force && actor !== addr && (s.status === "blocked" || s.status === "working")) {
       throw new AbxError("busy", `${addr} is ${s.status}${s.status === "blocked" ? " (waiting on the human)" : ""}; wait, or ask the human (force with --force)`, 409);

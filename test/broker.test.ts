@@ -345,7 +345,10 @@ describe("helper sessions", () => {
     expect(code(() => b.endSession("desk/CC", "app/faces"))).toBe("busy");
     expect(b.endSession("desk/CC", "app/faces", true).ended).toBe("app/faces");
     expect(b.store.getSession("app/faces")!.status).toBe("gone");
-    expect(b.endSession("human", "app/CC").ended).toBe("app/CC");
+    // a session ABX did not start is never closed, not even when the human asks
+    expect(code(() => b.endSession("human", "app/CC"))).toBe("forbidden");
+    expect(code(() => b.endSession("app/CC", "app/CC"))).toBe("forbidden");
+    expect(b.store.getSession("app/CC")!.status).not.toBe("gone");
   });
 });
 

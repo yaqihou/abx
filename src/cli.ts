@@ -308,9 +308,11 @@ async function main(argv: string[]): Promise<number> {
       const p = paths();
       await client(p);
       if (!rest[0]) throw new Error("usage: abx end <project/name> [--force]");
-      const { currentPane } = await import("./tmux.ts");
-      const ref = currentPane();
-      const me = ref ? (await api<{ session: Session | null }>(p, "/whoami", { pane: ref.pane, tmux: ref.socket })).session : null;
+      // the caller is the session it runs in (by pane, else the agent process above it); only a plain shell is the human
+      const { callerIdent } = await import("./hook.ts");
+      const who = callerIdent();
+      const me = who.pane || who.pid ? (await api<{ session: Session | null }>(p, "/whoami", who)).session : null;
+      if (!me && who.pid) throw new Error("abx end: run from an agent session ABX does not know; ask the human to end it");
       const r = await api<{ ended: string; note: string }>(p, "/end", { actor: me?.addr ?? "human", target: rest[0], force: !!a.flags.force });
       out(json, r, () => r.note);
       return 0;
