@@ -571,4 +571,21 @@ describe("project rename", () => {
     // the dependency still holds under the new name
     expect(b.send({ from: moved.addr, to: lib.addr, kind: "notify", subject: "still allowed" }).message.to_addr).toBe(lib.addr);
   });
+
+  test("old addresses still work: a desk renamed under its helpers keeps ownership and reach", () => {
+    b.close();
+    b = mk("projects:\n  00-desk:\n    desk: true\n  far: {}\n");
+    const desk = b.register({ name: "boss", project: "00-desk", harness: "claude-code", pid: 5151 });
+    const helper = b.register({ name: "h", project: "far", harness: "claude-code", pid: 5252 });
+    // abx spawn recorded the desk's old address as the helper's owner
+    b.setPaneMeta(helper.addr, null, "00-desk/boss");
+    b.projectChange("human", { op: "rename", project: "00-desk", to: "desk" });
+    const moved = b.register({ name: "boss", project: "00-desk", harness: "claude-code", pid: 5151, previous: desk.addr });
+    expect(moved.addr).toBe("desk/boss");
+    // the helper writes to the old address: it means the desk, so the desk rule allows it
+    expect(b.send({ from: helper.addr, to: "00-desk/boss", kind: "notify", subject: "done" }).message.to_addr).toBe("desk/boss");
+    // the owner under its new address may end its helper (the pane still says 00-desk/boss)
+    b.setPaneMeta(helper.addr, null, "00-desk/boss");
+    expect(code(() => b.endSession("desk/boss", helper.addr, true))).toBe("ok");
+  });
 });

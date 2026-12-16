@@ -672,6 +672,24 @@ export class Broker {
     return cur;
   }
 
+  /**
+   * An address as it is now: where its session moved (movedTo), else, when
+   * nothing lives at it, the same name under its project's current name
+   * (a project renamed while the address was handed around, e.g. a helper's
+   * owner recorded on its tmux pane).
+   */
+  currentAddr(addr: string): string {
+    if (addr === HUMAN || !addr.includes("/")) return addr;
+    const moved = this.movedTo(addr);
+    if (moved !== addr) return moved;
+    const live = this.store.getSession(addr);
+    if (live && live.status !== "gone") return addr;
+    const { project, name } = splitAddr(addr);
+    const now = this.currentProject(project);
+    if (now === project) return addr;
+    return this.movedTo(`${now}/${name}`);
+  }
+
   resolveTarget(target: string, from: string | null, allowUnknown = false): string {
     const t = target.trim();
     if (t === HUMAN) return t;
@@ -689,6 +707,9 @@ export class Broker {
       throw new AbxError("unknown_recipient", `no live session has role "${role}"${project ? ` in ${project}` : ""} (see abx_peers)`, 404);
     }
     if (t.includes("/")) {
+      // an old address of a session that moved (its project was renamed) means the session
+      const cur = this.currentAddr(t);
+      if (cur !== t && this.store.getSession(cur)) return cur;
       const { project, name } = splitAddr(t);
       if (!this.store.getSession(t)) {
         // "project/<the harness's own name>", e.g. Claude Code's "project-59"
@@ -1095,7 +1116,8 @@ export class Broker {
   private setMeta(s: Session, rawTitle: string | null | undefined, owner: string | null): { title: string | null; owner: string | null } {
     const own = s.harness === "claude-code" ? sessionTitle(claudeSessionName(s.pid)) : null;
     const title = own ?? sessionTitle(rawTitle);
-    const m = { title, owner };
+    // an owner recorded before its project was renamed is the same session
+    const m = { title, owner: owner ? this.currentAddr(owner) : null };
     this.meta.set(s.addr, m);
     if (title && this.store.addNativeName(s.addr, title)) this.log(`${s.addr} is called "${title}" by ${s.harness}`);
     return m;
@@ -1255,7 +1277,8 @@ export class Broker {
     const addr = this.resolveTarget(target, actor === HUMAN ? null : actor);
     const s = this.store.getSession(addr);
     if (!s) throw new AbxError("unknown_recipient", `no session ${addr}`, 404);
-    const owner = this.metaOf(s).owner;
+    const recorded = this.metaOf(s).owner;
+    const owner = recorded ? this.currentAddr(recorded) : null;
     if (!owner) {
       this.store.audit("end_refused", actor, { addr, why: "not a helper" });
       throw new AbxError("forbidden", `${addr} is not a helper started with abx spawn; ABX never closes a session it did not start (close it yourself in its terminal)`, 403);
