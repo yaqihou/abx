@@ -131,6 +131,8 @@ export interface GraphView {
   traffic_window_s: number;
   changes: { ts: number; event: string; actor: string | null; detail: any }[];
   proposals: Proposal[];
+  /** The session whose pane the user's terminal shows (the tmux client with the latest input, within 15 min); null if none. */
+  looking: string | null;
 }
 
 /** Recent traffic (24 h) shown as the observed topology: who talked to whom. */
@@ -1417,7 +1419,25 @@ export class Broker {
         .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "project_style", "project_desk", "proposal"], Date.now() - 24 * 3600 * 1000)
         .slice(-20),
       proposals: this.store.listProposals("pending"),
+      looking: this.lookingAt(sessions),
     };
+  }
+
+  private looking: { at: number; addr: string | null } | null = null;
+  /** Where the user looks: the pane of the tmux client that had input last (cached for 2 s). */
+  private lookingAt(sessions: Session[]): string | null {
+    if (!this.opts.tmux) return null;
+    if (this.looking && Date.now() - this.looking.at < 2000) return this.looking.addr;
+    let best: { addr: string; activity: number } | null = null;
+    for (const sock of new Set(sessions.filter((s) => s.pane).map((s) => s.tmux ?? null))) {
+      const c = tmux.activeClientPane(sock);
+      if (!c || (best && c.activity <= best.activity)) continue;
+      const s = sessions.find((x) => x.pane === c.pane && (x.tmux ?? null) === sock);
+      best = { addr: s?.addr ?? "", activity: c.activity };
+    }
+    const addr = best?.addr && Date.now() - best.activity < 15 * 60 * 1000 ? best.addr : null;
+    this.looking = { at: Date.now(), addr };
+    return addr;
   }
 
   /** What one session should know about its surroundings (abx_peers). */

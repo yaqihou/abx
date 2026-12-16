@@ -63,6 +63,8 @@ export interface View {
   waits: { from: string; to: string; thread: string }[];
   changes: Change[];
   proposals: Proposal[];
+  /** The session whose pane the user's terminal shows right now; null if none (older daemons: absent). */
+  looking?: string | null;
 }
 
 /** A process of ABX and its build (System tab). */

@@ -171,6 +171,20 @@ export function sessionClients(socket: string | null, session: string): { pid: n
     .sort((a, b) => b.activity - a.activity);
 }
 
+/** The pane the most recently active client of a tmux server shows, and when that client last had input (ms). */
+export function activeClientPane(socket: string | null): { pane: string; activity: number } | null {
+  const sep = "<<abx>>";
+  const r = run(socket, ["list-clients", "-F", ["#{client_activity}", "#{pane_id}"].join(sep)]);
+  if (!r.ok) return null;
+  let best: { pane: string; activity: number } | null = null;
+  for (const l of r.out.split("\n")) {
+    const [a, pane] = l.split(sep);
+    const activity = (Number(a) || 0) * 1000;
+    if (pane && (!best || activity > best.activity)) best = { pane, activity };
+  }
+  return best;
+}
+
 /** The sessions of a tmux server, with the folder each was started in. */
 export function listSessions(socket: string | null): { name: string; path: string; windows: number }[] {
   const sep = "<<abx>>";

@@ -113,7 +113,8 @@ const LINES: { id: string; label: string; hint: string; sw: string; sub?: boolea
   { id: "dep", label: "dependency", hint: "the arrow points from the upstream project to the one that uses it (solid line)", sw: "e-dep" },
   { id: "link", label: "link", hint: "projects that may talk, without a dependency (dashed line)", sw: "e-link" },
   { id: "desk", label: "desk exchange", hint: "a desk and a project it exchanged messages with in the history window (thicker: more messages; running: within 90 s; red: someone waits)", sw: "e-desk" },
-  { id: "talk", label: "conversation", hint: "sessions that talked to each other (thicker: more messages)", sw: "e-talk" },
+  { id: "talk", label: "conversation", hint: "sessions of different projects that talked to each other (thicker: more messages)", sw: "e-talk" },
+  { id: "inner", label: "inside a project", hint: "sessions of the same project that talked to each other; in layers drawn beside the project's cards (thicker: more messages)", sw: "e-talk e-inner" },
   { id: "request", label: "requests", hint: "count requests: one session asked another for something", sw: "", sub: true },
   { id: "reply", label: "replies", hint: "count replies: answers to requests", sw: "", sub: true },
   { id: "notify", label: "notices", hint: "count notices: change notices and other one-way messages", sw: "", sub: true },
@@ -122,6 +123,8 @@ const LINES: { id: string; label: string; hint: string; sw: string; sub?: boolea
   { id: "owner", label: "helper started by", hint: "a one-off helper and the session that started it (dotted line)", sw: "e-owner" },
 ];
 const hiddenLines = () => new Set(state.prefs.hideLines);
+/** A conversation inside one project is an "inner" line, between projects a "talk" line. */
+const talkKind = (from: string, to: string) => (projOf(from) && projOf(from) === projOf(to) ? "inner" : "talk");
 /** A line between a desk and another project (or you). */
 const crossesDesk = (a: string, b: string) => a !== b && (desks.has(a) || desks.has(b));
 
@@ -400,7 +403,7 @@ function updateGraph(v: View, log: Message[]) {
     e.lines.push(`${c.from} → ${c.to}: ${c.n} (${c.req} req, ${c.rep} rep, ${c.not} notices), last ${hhmmss(c.last)}`);
     pairs.set(x + "\u0000" + y, e);
   }
-  for (const e of pairs.values()) add(e.x, e.y, "talk", 190, 0.03, { n: e.n, fwd: e.fwd, back: e.back, last: e.last, tip: e.lines.join("\n") });
+  for (const e of pairs.values()) add(e.x, e.y, nodeProj(e.x) === nodeProj(e.y) ? "inner" : "talk", 190, 0.03, { n: e.n, fwd: e.fwd, back: e.back, last: e.last, tip: e.lines.join("\n") });
   for (const w of waits) add(nid(w.from), nid(w.to), "wait", 190, 0.03, { tip: `${w.from} waits on ${w.to} (blocking request)` });
   edges = E;
 
@@ -409,7 +412,7 @@ function updateGraph(v: View, log: Message[]) {
   if (nk !== nodeKey) { nodeKey = nk; alpha = Math.max(alpha, 0.7); }
   else if (ek !== edgeKey) alpha = Math.max(alpha, 0.25);
   edgeKey = ek;
-  liveMsgs = hid.has("talk") ? [] : log.filter((m) => now - m.created_at < PARTICLE_MS && !hid.has(m.kind) && nid(m.from_addr) && nid(m.to_addr)
+  liveMsgs = log.filter((m) => now - m.created_at < PARTICLE_MS && !hid.has(m.kind) && !hid.has(talkKind(m.from_addr, m.to_addr)) && nid(m.from_addr) && nid(m.to_addr)
     && !(deskOff && crossesDesk(projOf(m.from_addr), projOf(m.to_addr))));
   (root.querySelector(".gempty") as HTMLElement).hidden = nodes.size > 0;
   syncCycles();
@@ -441,12 +444,13 @@ function nodeSvg(n: GNode): string {
   }
   const s = n.s!, col = STATUS_COLOR[s.status] ?? "var(--gone)";
   const sel = isSelected(s) ? " sel" : "";
-  const tip = `${s.addr}${s.title ? "\n“" + s.title + "”" : ""}${s.owner ? "\nhelper of " + s.owner : ""}\n${s.harness} · ${s.status}${s.pane ? " · pane " + s.pane : " · not in tmux"}${s.dnd ? "\ndo not disturb" + (s.dnd_note ? ": " + s.dnd_note : "") : ""}${s.role ? "\nrole: " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}${s.unread ? `\n${s.unread} unread` : ""}\n(right-click for actions)`;
+  const tip = `${state.view?.looking === s.addr ? "your terminal is here\n" : ""}${s.addr}${s.title ? "\n“" + s.title + "”" : ""}${s.owner ? "\nhelper of " + s.owner : ""}\n${s.harness} · ${s.status}${s.pane ? " · pane " + s.pane : " · not in tmux"}${s.dnd ? "\ndo not disturb" + (s.dnd_note ? ": " + s.dnd_note : "") : ""}${s.role ? "\nrole: " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}${s.unread ? `\n${s.unread} unread` : ""}\n(right-click for actions)`;
   const x0 = -n.hw, y0 = -n.hh, tx = x0 + 29;
   const y1 = n.l2 ? -2.5 : 4.5, dx = x0 + 17, dy = y1 - 4;
   const box = `x="${x0}" y="${y0}" width="${2 * n.hw}" height="${2 * n.hh}" rx="9"`;
   const working = s.status === "working", starting = s.status === "starting";
-  return `<g class="snode st-${esc(s.status)}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
+  const here = state.view?.looking === s.addr;
+  return `<g class="snode st-${esc(s.status)}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${here ? " looking" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
     ${working || s.status === "blocked" ? `<rect class="aura" ${box}/>` : ""}
     <rect class="frame" ${box}/><rect class="sheen" ${box}/>
     ${working ? `<rect class="glint tail" pathLength="100" ${box}/><rect class="glint" pathLength="100" ${box}/>` : ""}
@@ -456,7 +460,8 @@ function nodeSvg(n: GNode): string {
     ${working || starting ? `<circle class="spin" pathLength="100" cx="${dx}" cy="${dy}" r="6.4"/>` : ""}
     <text class="t1" x="${tx}" y="${y1}">${esc(n.l1)}</text>
     ${n.l2 ? `<text class="t2" x="${tx}" y="13">${esc(n.l2)}</text>` : ""}
-    ${s.unread ? `<g class="unread" transform="translate(${n.hw - 12},${y0 + 10})"><rect x="-8" y="-7" width="16" height="14" rx="7"/><text text-anchor="middle" dy="3.5">${s.unread}</text></g>` : ""}</g>`;
+    ${s.unread ? `<g class="unread" transform="translate(${n.hw - 12},${y0 + 10})"><rect x="-8" y="-7" width="16" height="14" rx="7"/><text text-anchor="middle" dy="3.5">${s.unread}</text></g>` : ""}
+    ${here ? `<g class="here" transform="translate(${x0 + 22},${y0})"><rect x="-14" y="-7" width="28" height="13" rx="6.5"/><text text-anchor="middle" dy="3.3">you</text></g>` : ""}</g>`;
 }
 
 function buildDom() {
@@ -468,13 +473,15 @@ function buildDom() {
   const under: string[] = [], over: string[] = [];
   edges.forEach((e, i) => {
     let style = "", cls = `e-${e.kind}`, marks = "", tip = "";
-    if (e.kind === "talk") {
+    if (e.kind === "talk" || e.kind === "inner") {
       const w = Math.min(5, 1.4 + Math.log2(e.n!));
       const age = now - e.last!;
       const op = !history ? Math.max(0.3, 1 - (age / LIVE_MS) * 0.7) : age < 3600e3 ? 0.95 : 0.55;
       style = ` style="stroke-width:${w.toFixed(1)};opacity:${op.toFixed(2)}"`;
       cls += age < FRESH_MS ? " fresh" : history && age > 3600e3 ? " old" : "";
-      marks = `${e.fwd ? ' marker-end="url(#a-talk)"' : ""}${e.back ? ' marker-start="url(#a-talk)"' : ""}`;
+      const mk = e.kind === "inner" ? "a-inner" : "a-talk";
+      if (e.kind === "inner") cls = "e-talk e-inner";
+      marks = `${e.fwd ? ` marker-end="url(#${mk})"` : ""}${e.back ? ` marker-start="url(#${mk})"` : ""}`;
       tip = `${e.tip}\nlast message ${age < 60000 ? "<1m ago" : ago(e.last)}${history ? `\n(${spanLabel()})` : ""}`;
     } else if (e.kind === "dep") {
       marks = ` marker-end="url(#a-${e.cyc ? "cyc" : "dep"})"`;
@@ -783,6 +790,14 @@ function edgePath(e: { a: string; b: string; kind: string; against?: boolean }) 
     const rb = boxReach(cb ? (cb.box.r - cb.box.l) / 2 : b.hw, cb ? (cb.box.b - cb.box.t) / 2 : b.hh, ux, uy) - 2;
     return straight(ax + ux * ra, ay + uy * ra, bx - ux * rb, by - uy * rb);
   }
+  if (layered && a.kind === "session" && b.kind === "session" && a.s!.project === b.s!.project && Math.abs(a.x - b.x) < 1) {
+    // two cards of one stack: a bracket beside the stack, so the line does not cross the cards between them.
+    // Conversations go on the right, waits and team flows on the left.
+    const side = e.kind === "talk" || e.kind === "inner" ? 1 : -1;
+    const x = a.x + side * (a.hw + 1), k = side * Math.min(70, 18 + Math.abs(b.y - a.y) * 0.22);
+    const y1 = a.y + (b.y > a.y ? 4 : -4), y2 = b.y + (b.y > a.y ? -4 : 4);
+    return cubic(x, y1, [x + k, y1], [x + k, y2], x + side * 4, y2);
+  }
   const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
   const ux = dx / d, uy = dy / d;
   const ra = boxReach(a.hw, a.hh, ux, uy), rb = boxReach(b.hw, b.hh, ux, uy);
@@ -830,7 +845,8 @@ function drawMessages() {
     // the conversation line is drawn from the smaller id to the larger: a message the other way rides it backwards,
     // not a mirrored arc of its own
     const flip = a > b;
-    const drawn = flip ? edgePath({ a: b, b: a, kind: "talk" }) : edgePath({ a, b, kind: "talk" });
+    const kind = talkKind(m.from_addr, m.to_addr);
+    const drawn = flip ? edgePath({ a: b, b: a, kind }) : edgePath({ a, b, kind });
     const path = { at: (t: number) => drawn.at(flip ? 1 - t : t) };
     const age = now - m.created_at;
     // quick at first, then a slow reminder until the message is 20 s old
@@ -1352,7 +1368,7 @@ function syncToolbar() {
   for (const b of root.querySelectorAll<HTMLElement>("[data-layout]")) b.setAttribute("aria-pressed", String(b.dataset.layout === state.prefs.layout));
   const hid = hiddenLines();
   for (const c of root.querySelectorAll<HTMLInputElement>("input[data-line]")) c.checked = !hid.has(c.dataset.line!);
-  for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-line]")) { b.setAttribute("aria-pressed", String(!hid.has(b.dataset.line!))); b.disabled = hid.has("talk"); }
+  for (const b of root.querySelectorAll<HTMLButtonElement>("button[data-line]")) { b.setAttribute("aria-pressed", String(!hid.has(b.dataset.line!))); b.disabled = hid.has("talk") && hid.has("inner"); }
   const legend = root.querySelector<HTMLElement>(".glegend")!;
   legend.classList.toggle("shut", !state.prefs.legendOpen);
   legend.querySelector(".glegend-head")!.setAttribute("aria-expanded", String(state.prefs.legendOpen));
@@ -1482,6 +1498,7 @@ export const graphView: ViewModule = {
             ${LINES.filter((l) => l.id === "dep" || l.id === "link" || l.id === "desk").map(lineRow).join("")}
             <div class="row-dim">${sample("e-dep cyc")}dependency in a circle</div>
             ${lineRow(LINES.find((l) => l.id === "talk")!)}
+            ${lineRow(LINES.find((l) => l.id === "inner")!)}
             <div class="row-dim">${sample("e-talk fresh")}running dashes: within 90 s</div>
             <div class="row-dim">${sample("e-talk old")}dotted: over 1 h ago (History)</div>
             <div class="kinds" role="group" aria-label="Messages counted as conversation">${LINES.filter((l) => l.sub).map((l) => `<button type="button" class="kindtog k-${l.id}" data-line="${l.id}" aria-pressed="true" title="${esc(l.hint)}">${esc(l.label)}</button>`).join("")}</div>
@@ -1513,7 +1530,7 @@ export const graphView: ViewModule = {
     canvasEl = el.querySelector(".gcanvas")!;
     svgEl = el.querySelector("svg")!;
     const marker = (id: string, color: string, size: number, orient = "auto") => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="${size}" markerHeight="${size}" orient="${orient}"><path d="M0,0L10,5L0,10z" fill="var(--${color})"/></marker>`;
-    svgEl.innerHTML = `<defs><linearGradient id="g-sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--sheen);stop-opacity:.2"/><stop offset=".55" style="stop-color:var(--sheen);stop-opacity:0"/></linearGradient>${marker("a-dep", "dep", 7)}${marker("a-cyc", "working", 7)}${marker("a-flow", "flow", 6)}${marker("a-talk", "talk", 5, "auto-start-reverse")}${marker("a-wait", "wait", 5)}${marker("a-new", "flow", 7)}</defs>
+    svgEl.innerHTML = `<defs><linearGradient id="g-sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--sheen);stop-opacity:.2"/><stop offset=".55" style="stop-color:var(--sheen);stop-opacity:0"/></linearGradient>${marker("a-dep", "dep", 7)}${marker("a-cyc", "working", 7)}${marker("a-flow", "flow", 6)}${marker("a-talk", "talk", 5, "auto-start-reverse")}${marker("a-inner", "inner", 5, "auto-start-reverse")}${marker("a-wait", "wait", 5)}${marker("a-new", "flow", 7)}</defs>
       <g class="vp"><g class="gbands"></g><g class="gunder"></g><g class="ghulls"></g><g class="gedges"></g><g class="gparts"></g><g class="gnodes"></g><path class="e-new" marker-end="url(#a-new)" style="display:none"/></g>`;
     vpEl = svgEl.querySelector(".vp")!;
     bandsEl = svgEl.querySelector(".gbands")!;
@@ -1561,7 +1578,7 @@ export const graphView: ViewModule = {
       if (b.classList.contains("glegend-head")) toggleLegend();
       else if (b.dataset.line) setLine(b.dataset.line, b.getAttribute("aria-pressed") !== "true");
       else if (b.dataset.lines) {
-        state.prefs.hideLines = b.dataset.lines === "all" ? [] : ["talk", "wait", "flow", "owner"];
+        state.prefs.hideLines = b.dataset.lines === "all" ? [] : ["talk", "inner", "wait", "flow", "owner"];
         savePrefs(); syncToolbar(); rerender();
       }
     });

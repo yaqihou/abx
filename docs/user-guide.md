@@ -76,12 +76,16 @@ Who works with whom. Projects are pills; their sessions are cards.
   and turns dotted when it is over an hour old (History). An open blocking
   request is a line of running dots; a team flow is solid and "helper
   started by" is dotted.
-  Untick **conversation** to hide the purple lines between sessions (and the
-  moving dots); the chips under it choose which messages count (requests,
-  replies, notices). Dependencies, links, open blocking requests, team flows
+  Untick **conversation** to hide the purple lines between sessions of
+  different projects (and the moving dots), and **inside a project** to hide
+  the pink lines between sessions of one project; in layers those run as a
+  bracket beside the project's stack of cards. The chips under them choose
+  which messages count (requests, replies, notices). Dependencies, links, open blocking requests, team flows
   and helper lines have their own switch. Hiding a kind moves nothing. With
   "hide quiet" on, a session whose only conversations are of a hidden kind
   counts as quiet.
+- **Where you are**: the session your terminal shows (the tmux client you
+  typed in last) has a purple outline and a small "you" tag.
 - **Live** draws the conversations of the last 10 minutes. **History** draws
   everyone who talked in the window you choose next to it: 24 hours, 2 days,
   1 week or all time.
