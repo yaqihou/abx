@@ -74,6 +74,10 @@ A session's address is `project/name`.
 
 An agent can rename itself, and set its role and current focus, with the `abx_whoami` tool.
 
+The address (`api/cc-12`) is ABX's own identifier. Next to it, ABX shows the name the harness gives the session (Claude Code's session name): messages, `abx_peers` and the monitor carry both, and either works as a recipient. For sessions in tmux, `abx_peers` also says where each peer's pane is ("next to you, on your right"), so you can point at a session by its place.
+
+**Do not disturb.** Type `/abx-dnd` in a Claude Code session (or run `abx dnd on <project/name>`) when you are working in it and other agents should leave it alone: they can no longer send it requests or notices and are told to start a helper session instead. Replies to its own questions and your messages still arrive. `/abx-dnd off` clears it; it also ends when the agent exits. Run `abx install claude` once more to get the slash command.
+
 ## Using it
 
 Agents get these MCP tools: `abx_send`, `abx_reply`, `abx_inbox`, `abx_peers`, `abx_wait`, `abx_whoami`, `abx_graph` and `abx_graph_change`.

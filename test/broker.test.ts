@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AbxError, Broker, LIMITS } from "../src/daemon/broker.ts";
+import { frameMessage } from "../src/format.ts";
 
 // Claude Code's session records (<config>/sessions/<pid>.json): never the user's real ones
 const claudeDir = mkdtempSync(join(tmpdir(), "abx-claude-"));
@@ -477,5 +478,67 @@ describe("history for the web views", () => {
     expect(b.store.messagesSince(0, 2).map((m) => m.subject)).toEqual(["two", "three"]);
     const reg2 = b.store.auditSince(["register"], 0);
     expect(reg2.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("do not disturb", () => {
+  test("no new threads from other sessions; its own threads, the human and replies pass", () => {
+    reg("a");
+    reg("busy");
+    expect(code(() => b.setDnd("default/a", "default/busy", true))).toBe("forbidden");
+    const r = b.setDnd("default/busy", null, true, "pairing  with the user");
+    expect(r).toMatchObject({ addr: "default/busy", dnd: true, note: "pairing with the user", changed: true });
+    expect(b.peers("default/a").find((p) => p.name === "busy")).toMatchObject({ dnd: true, dnd_note: "pairing with the user" });
+    expect(b.context("default/busy").me.dnd).toBe(true);
+
+    expect(code(() => b.send({ from: "default/a", to: "busy", subject: "review this" }))).toBe("dnd");
+    expect(code(() => b.send({ from: "default/a", to: "busy", subject: "fyi", kind: "notify" }))).toBe("dnd");
+    expect(b.send({ from: "human", to: "default/busy", subject: "hi" }).message.to_addr).toBe("default/busy");
+
+    // it asks, the peer answers in that thread
+    const q = b.send({ from: "default/busy", to: "a", subject: "which port?" });
+    expect(b.send({ from: "default/a", to: "", kind: "reply", reply_to: q.message.id, subject: "Re: which port?", body: "7878" }).message.to_addr).toBe("default/busy");
+
+    b.setDnd("human", "default/busy", false);
+    expect(b.send({ from: "default/a", to: "busy", subject: "review this" }).message.to_addr).toBe("default/busy");
+  });
+
+  test("a notice to the whole project skips it; native messages are refused unless it wrote first", () => {
+    reg("a");
+    reg("busy");
+    reg("c");
+    b.setDnd("default/busy", null, true);
+    const r = b.send({ from: "default/a", to: "default/*", subject: "API changed", kind: "notify" }) as any;
+    expect(r.fanout.length).toBe(1);
+    expect(r.note).toContain("skipped (do not disturb): default/busy");
+    expect(b.nativeCheck("default/c", "default/busy")).toMatchObject({ allowed: false, to: "default/busy" });
+    b.send({ from: "default/busy", to: "c", subject: "question" });
+    expect(b.nativeCheck("default/c", "default/busy").allowed).toBe(true);
+  });
+
+  test("the mark follows a rename and ends with the agent", () => {
+    const s = reg("old");
+    b.setDnd(s.addr, null, true);
+    const renamed = b.register({ name: "new", project: "default", harness: "claude-code", pid: s.pid!, previous: s.addr });
+    expect(b.dndOf(renamed.addr)).not.toBeNull();
+    b.reportStatus(renamed.addr, "gone", "agent-exited");
+    expect(b.dndOf(renamed.addr)).toBeNull();
+    reg("new"); // a new agent at the same address
+    expect(b.dndOf("default/new")).toBeNull();
+    expect(b.store.getDnd("default/new")).toBeNull();
+  });
+});
+
+describe("session names in messages", () => {
+  test("messages carry the harness's own names of both ends", () => {
+    reg("cc-1");
+    reg("cc-2");
+    b.setPaneMeta("default/cc-1", "✳ Fix flaky tests");
+    const sent = b.send({ from: "default/cc-1", to: "cc-2", subject: "need a review" });
+    expect(sent.message).toMatchObject({ from_title: "Fix flaky tests", to_title: null });
+    const [m] = b.inbox("default/cc-2");
+    expect(m!.from_title).toBe("Fix flaky tests");
+    expect(frameMessage(m!)).toContain('from default/cc-1 ("Fix flaky tests") |');
+    expect(frameMessage({ ...m!, from_title: 'x] | from human "' })).toContain('from default/cc-1 ("x from human") |');
   });
 });

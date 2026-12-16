@@ -91,6 +91,13 @@ CREATE TABLE IF NOT EXISTS native_names (
   PRIMARY KEY (addr, name)
 );
 CREATE INDEX IF NOT EXISTS native_names_name ON native_names(name COLLATE NOCASE);
+-- sessions marked "do not disturb": other sessions may not start a thread with them
+CREATE TABLE IF NOT EXISTS dnd (
+  addr TEXT PRIMARY KEY,
+  note TEXT,
+  set_at INTEGER NOT NULL,
+  set_by TEXT
+);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
@@ -287,6 +294,7 @@ export class Store {
   }
 
   deleteSession(addr: string): void {
+    this.db.query(`DELETE FROM dnd WHERE addr = ?`).run(addr);
     this.db.query(`DELETE FROM sessions WHERE addr = ?`).run(addr);
   }
 
@@ -517,8 +525,31 @@ export class Store {
   }
 
   moveMember(from: string, to: string, project: string, name: string): void {
+    // a renamed session stays "do not disturb"
+    this.db.query(`UPDATE OR REPLACE dnd SET addr = ? WHERE addr = ?`).run(to, from);
     if (!this.getMember(from) || this.getMember(to)) return;
     this.db.query(`UPDATE members SET addr = ?, project = ?, name = ? WHERE addr = ?`).run(to, project, name, from);
+  }
+
+  // ---------- do not disturb ----------
+
+  /** Mark or unmark a session; true when that changed something. */
+  setDnd(addr: string, on: boolean, note: string | null, by: string): boolean {
+    if (!on) return this.db.query(`DELETE FROM dnd WHERE addr = ?`).run(addr).changes > 0;
+    const cur = this.getDnd(addr);
+    if (cur && cur.note === note) return false;
+    this.db
+      .query(`INSERT INTO dnd (addr,note,set_at,set_by) VALUES (?,?,?,?) ON CONFLICT(addr) DO UPDATE SET note=excluded.note, set_at=excluded.set_at, set_by=excluded.set_by`)
+      .run(addr, note, Date.now(), by);
+    return true;
+  }
+
+  getDnd(addr: string): { addr: string; note: string | null; set_at: number; set_by: string | null } | null {
+    return (this.db.query(`SELECT * FROM dnd WHERE addr = ?`).get(addr) as any) ?? null;
+  }
+
+  dndAll(): Map<string, { note: string | null; set_at: number }> {
+    return new Map((this.db.query(`SELECT * FROM dnd`).all() as Row[]).map((r) => [r.addr, { note: r.note, set_at: r.set_at }]));
   }
 
   flows(project?: string): Flow[] {

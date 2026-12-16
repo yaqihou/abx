@@ -16,7 +16,7 @@
  */
 import { goTab, hideMenu, messageRow, raise, projectMenu, relationMenu, runEdit, sessionMenu, showMenu, toast, who } from "../common.ts";
 import { depKey, layerProjects, orderInLayers, type Layering } from "../layers.ts";
-import { activity, DAY_MS, isSelected, loadTraffic, readOnly, readOnlyWhy, savePrefs, select, state } from "../store.ts";
+import { activity, DAY_MS, isSelected, loadTraffic, readOnly, savePrefs, select, state } from "../store.ts";
 import type { Message, Session, View, ViewModule } from "../types.ts";
 import { ago, autoHue, autoShortName, cssVar, describeOp, esc, forgetHtml, hhmmss, homeTilde, hue, KIND_COLOR, projOf, reduceMotion, setHtml, shortName, STATUS_COLOR, syncKeyed, textW, cut } from "../util.ts";
 
@@ -78,6 +78,18 @@ const laneExt = new Map<string, number>();
 const laneOf = new Map<string, number>();
 /** Projects with no relation at all: they wait in the drawer unless the user wants them on the canvas. */
 let isolated: string[] = [];
+/** Is this isolated project on the canvas because the user took it out of the drawer? */
+const takenOut = (p: string) => state.prefs.onCanvas.includes(p);
+/** Take an isolated project out of the drawer (it starts at `at`, in graph coordinates), or put it back. */
+function takeOut(p: string, on: boolean, at?: { x: number; y: number }) {
+  state.prefs.onCanvas = state.prefs.onCanvas.filter((x) => x !== p);
+  if (on) state.prefs.onCanvas.push(p);
+  savePrefs();
+  if (on && at) posCache.set("p:" + p, { x: at.x, y: at.y, pinned: false });
+  if (on) select({ kind: "project", name: p });
+  alpha = Math.max(alpha, 0.5);
+  rerender();
+}
 const horizontal = () => state.prefs.layout !== "td";
 const places = () => state.prefs.places[state.prefs.layout === "td" ? "td" : "lr"];
 
@@ -237,7 +249,7 @@ function updateGraph(v: View, log: Message[]) {
   const L = (layering = layerProjects(names, deps, links));
   const related = new Set([...deps.flat(), ...links.flat()]);
   isolated = [...names].filter((p) => !related.has(p)).sort((a, b) => shortName(a).localeCompare(shortName(b)));
-  const shelved = new Set(state.prefs.shelf ? isolated : []);
+  const shelved = new Set(state.prefs.shelf ? isolated.filter((p) => !takenOut(p)) : []);
 
   const shown = (s: Session) => !shelved.has(s.project) && (!state.prefs.hideQuiet || talking.has(s.addr) || ["working", "blocked", "starting"].includes(s.status) || isSelected(s));
   const visible = v.sessions.filter(shown);
@@ -275,7 +287,7 @@ function updateGraph(v: View, log: Message[]) {
     const n = upsertNode(s.addr, "session", { x: (pn?.x ?? 0) + (Math.random() - 0.5) * 80, y: (pn?.y ?? 0) + (Math.random() - 0.5) * 80 });
     n.s = s;
     n.l1 = cut(s.title || s.name, 34);
-    n.l2 = cut([s.title || !s.pane ? s.name : "", s.harness !== "claude-code" ? s.harness : "", s.role ?? "", s.pane ? "" : "no tmux"].filter(Boolean).join(" · "), 40);
+    n.l2 = cut([s.title || !s.pane ? s.name : "", s.harness !== "claude-code" ? s.harness : "", s.dnd ? "do not disturb" : "", s.role ?? "", s.pane ? "" : "no tmux"].filter(Boolean).join(" · "), 40);
     const w = Math.max(textW(n.l1, F1), n.l2 ? textW(n.l2, F2) : 0);
     n.hw = Math.max(56, w / 2 + 26 + (s.unread ? 10 : 0));
     n.hh = n.l2 ? 21 : 14;
@@ -361,12 +373,12 @@ function nodeSvg(n: GNode): string {
   }
   const s = n.s!, col = STATUS_COLOR[s.status] ?? "var(--gone)";
   const sel = isSelected(s) ? " sel" : "";
-  const tip = `${s.addr}${s.title ? "\n“" + s.title + "”" : ""}${s.owner ? "\nhelper of " + s.owner : ""}\n${s.harness} · ${s.status}${s.pane ? " · pane " + s.pane : " · not in tmux"}${s.role ? "\nrole: " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}${s.unread ? `\n${s.unread} unread` : ""}\n(right-click for actions)`;
+  const tip = `${s.addr}${s.title ? "\n“" + s.title + "”" : ""}${s.owner ? "\nhelper of " + s.owner : ""}\n${s.harness} · ${s.status}${s.pane ? " · pane " + s.pane : " · not in tmux"}${s.dnd ? "\ndo not disturb" + (s.dnd_note ? ": " + s.dnd_note : "") : ""}${s.role ? "\nrole: " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}${s.unread ? `\n${s.unread} unread` : ""}\n(right-click for actions)`;
   const x0 = -n.hw, y0 = -n.hh, tx = x0 + 29;
   const y1 = n.l2 ? -2.5 : 4.5, dx = x0 + 17, dy = y1 - 4;
   const box = `x="${x0}" y="${y0}" width="${2 * n.hw}" height="${2 * n.hh}" rx="9"`;
   const working = s.status === "working", starting = s.status === "starting";
-  return `<g class="snode st-${esc(s.status)}${s.owner ? " helper" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
+  return `<g class="snode st-${esc(s.status)}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
     ${working || s.status === "blocked" ? `<rect class="aura" ${box}/>` : ""}
     <rect class="frame" ${box}/><rect class="sheen" ${box}/>
     ${working ? `<rect class="glint tail" pathLength="100" ${box}/><rect class="glint" pathLength="100" ${box}/>` : ""}
@@ -862,6 +874,7 @@ function onContextMenu(ev: MouseEvent) {
   else if (n.kind === "project") projectMenu(ev, n.name!, [
     free,
     n.count ? { label: n.collapsed ? "Show its sessions" : "Fold its sessions into the project", run: () => toggleCollapse(n.name!) } : { label: "No live sessions", run: () => {}, disabled: true },
+    ...(state.prefs.shelf && isolated.includes(n.name!) ? [{ label: "Put back in the drawer", run: () => takeOut(n.name!, false) }] : []),
   ]);
   else showMenu(ev, "you (the human)", [free]);
 }
@@ -1001,14 +1014,16 @@ function renderDrawer(v: View) {
   setHtml(body, isolated.map((p) => {
     const mine = v.sessions.filter((s) => s.project === p).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     const path = v.graph.projects[p]?.path ? homeTilde(v.graph.projects[p]!.path) : "not declared";
+    const out = state.prefs.shelf && takenOut(p);
     const kids = mine.map((s) => `<div class="skid${sel?.kind === "session" && sel.addr === s.addr ? " sel" : ""}" data-addr="${esc(s.addr)}" tabindex="0" role="button"
         title="${esc(`${s.addr}\n${s.harness} · ${s.status}${s.pane ? "" : " · not in tmux"}\nclick: details · double-click: raise its terminal · right-click: actions`)}">
         <i class="sdot st-${esc(s.status)}" style="--c:${STATUS_COLOR[s.status] ?? "var(--gone)"}"></i>
         <span class="nm">${esc(s.title || s.name)}${s.title ? `<span class="ad">${esc(s.name)}</span>` : ""}</span>
         ${s.unread ? `<span class="un">${s.unread}</span>` : ""}<span class="st" style="color:${STATUS_COLOR[s.status] ?? "var(--gone)"}">${esc(s.status)}</span></div>`).join("");
     return `<div class="sgroup" style="--h:${hue(p)}">
-      <div class="shelf${sel?.kind === "project" && sel.name === p ? " sel" : ""}" data-shelf="${esc(p)}" tabindex="0" role="button" title="${esc(`${p}\n${path}\nclick: details · right-click: actions · drag onto a project in the graph: relate them`)}">
-        <span class="grip" aria-hidden="true">⋮⋮</span><span class="pchip">${esc(cut(shortName(p), 26))}</span><span class="cnt">${mine.length ? `${mine.length} session${mine.length > 1 ? "s" : ""}` : "no live sessions"}</span></div>
+      <div class="shelf${sel?.kind === "project" && sel.name === p ? " sel" : ""}${out ? " out" : ""}" data-shelf="${esc(p)}" tabindex="0" role="button" title="${esc(`${p}\n${path}\nclick: details · right-click: actions · drag onto the graph: put it there · drag onto a project: relate them`)}">
+        <span class="grip" aria-hidden="true">⋮⋮</span><span class="pchip">${esc(cut(shortName(p), 26))}</span><span class="cnt">${mine.length ? `${mine.length} session${mine.length > 1 ? "s" : ""}` : "no live sessions"}</span>
+        ${state.prefs.shelf ? `<button type="button" class="pin" data-pin="${esc(p)}" aria-pressed="${out}" title="${out ? "on the graph: click to keep it in the drawer only" : "put it on the graph (it stays isolated)"}" aria-label="${out ? "Put back in the drawer" : "Put on the graph"}"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M9.6 1.6l4.8 4.8-1.3.5-2.2 2.2.2 3.3-1 1-2.9-2.9-3.9 3.9-.7-.7 3.9-3.9-2.9-2.9 1-1 3.3.2 2.2-2.2z"/></svg></button>` : ""}</div>
       ${kids ? `<div class="skids">${kids}</div>` : ""}</div>`;
   }).join("") || `<div class="dim">every project is related to another one</div>`);
   (root.querySelector(".gshelf") as HTMLInputElement).checked = !state.prefs.shelf;
@@ -1028,7 +1043,7 @@ function bindDrawer() {
   let d: { name: string; sx: number; sy: number; moved: boolean } | null = null;
   drawer.addEventListener("pointerdown", (ev) => {
     const row = (ev.target as HTMLElement).closest<HTMLElement>("[data-shelf]");
-    if (!row || ev.button !== 0) return;
+    if (!row || ev.button !== 0 || (ev.target as HTMLElement).closest("[data-pin]")) return;
     d = { name: row.dataset.shelf!, sx: ev.clientX, sy: ev.clientY, moved: false };
     drawer.setPointerCapture(ev.pointerId);
   });
@@ -1043,10 +1058,12 @@ function bindDrawer() {
     }
     if (!d.moved) return;
     ghost.style.left = ev.clientX + 10 + "px"; ghost.style.top = ev.clientY + 8 + "px";
-    const r = svgEl.getBoundingClientRect(), dr = drawer.getBoundingClientRect();
-    const onCanvas = ev.clientX >= r.left && ev.clientX < Math.min(r.right, dr.left) && ev.clientY >= r.top && ev.clientY <= r.bottom;
-    setDropTarget(!readOnly() && onCanvas ? projectAt(toWorld(ev)) : null);
+    setDropTarget(!readOnly() && overCanvas(ev) ? projectAt(toWorld(ev)) : null);
   });
+  const overCanvas = (ev: PointerEvent) => {
+    const r = svgEl.getBoundingClientRect(), dr = drawer.getBoundingClientRect();
+    return ev.clientX >= r.left && ev.clientX < Math.min(r.right, dr.left) && ev.clientY >= r.top && ev.clientY <= r.bottom;
+  };
   const end = (ev: PointerEvent) => {
     if (!d) return;
     const cur = d;
@@ -1057,11 +1074,15 @@ function bindDrawer() {
     setDropTarget(null);
     if (!cur.moved) return select(state.selected?.kind === "project" && state.selected.name === cur.name ? null : { kind: "project", name: cur.name });
     if (target) relationMenu(ev, cur.name, target.name!);
-    else toast(readOnly() ? readOnlyWhy() : "drop it on a project in the graph to relate the two");
+    // dropped on empty canvas: it comes out of the drawer and stays isolated (a view setting, so it works on a read-only monitor too)
+    else if (ev.type === "pointerup" && overCanvas(ev) && state.prefs.shelf && !takenOut(cur.name)) takeOut(cur.name, true, toWorld(ev));
+    else if (ev.type === "pointerup" && overCanvas(ev)) toast("it is on the graph already; drop it on a project to relate the two");
   };
   drawer.addEventListener("pointerup", end);
   drawer.addEventListener("pointercancel", end);
   drawer.addEventListener("click", (ev) => {
+    const pin = (ev.target as HTMLElement).closest<HTMLElement>("[data-pin]");
+    if (pin) return takeOut(pin.dataset.pin!, !takenOut(pin.dataset.pin!));
     const s = sessionAt(ev.target);
     if (s) select(state.selected?.kind === "session" && state.selected.addr === s.addr ? null : { kind: "session", addr: s.addr });
   });
@@ -1077,12 +1098,18 @@ function bindDrawer() {
     if (!s && !row) return;
     ev.preventDefault();
     if (s) sessionMenu(ev, s);
-    else projectMenu(ev, row!.dataset.shelf!, [{ label: "Show isolated projects on the graph", run: () => { state.prefs.shelf = false; savePrefs(); autoFit = true; rerender(); } }]);
+    else {
+      const name = row!.dataset.shelf!;
+      projectMenu(ev, name, [
+        ...(state.prefs.shelf ? [{ label: takenOut(name) ? "Put back in the drawer" : "Put on the graph", run: () => takeOut(name, !takenOut(name)) }] : []),
+        { label: "Show all isolated projects on the graph", run: () => { state.prefs.shelf = false; savePrefs(); autoFit = true; rerender(); } },
+      ]);
+    }
   });
   drawer.addEventListener("keydown", (ev) => {
     if (ev.key !== "Enter" && ev.key !== " ") return;
     const s = sessionAt(ev.target), row = (ev.target as HTMLElement).closest<HTMLElement>("[data-shelf]");
-    if (!s && !row) return;
+    if ((!s && !row) || (ev.target as HTMLElement).closest("[data-pin]")) return;
     ev.preventDefault();
     select(s ? { kind: "session", addr: s.addr } : { kind: "project", name: row!.dataset.shelf! });
   });
@@ -1230,7 +1257,7 @@ function renderSelection(v: View) {
       const a = act.get(s.addr);
       const kv = (k: string, val: string) => val ? `<dt>${k}</dt><dd>${val}</dd>` : "";
       html = `<h3 style="color:${STATUS_COLOR[s.status]}">Session · ${esc(s.status)}</h3><div class="row"><b>${esc(s.title || s.name)}</b><button data-close class="ghost" title="Clear the selection (Esc)" aria-label="Clear the selection">✕</button></div>
-        <dl class="kv">${kv("address", `<span class="mono">${esc(s.addr)}</span>`)}${kv("harness", esc(s.harness))}${kv("pane", s.pane ? `<span class="mono">${esc(s.pane)}</span>` : "not in tmux")}${kv("role", esc(s.role))}${kv("focus", esc(s.focus))}${kv("helper of", s.owner ? `<span class="mono">${esc(s.owner)}</span>` : "")}${kv("24 h", a ? `${a.sent} sent · ${a.recv} received · last ${ago(a.last)}` : "no messages")}${kv("unread", s.unread ? String(s.unread) : "")}</dl>
+        <dl class="kv">${kv("address", `<span class="mono">${esc(s.addr)}</span>`)}${kv("harness", esc(s.harness))}${kv("pane", s.pane ? `<span class="mono">${esc(s.pane)}</span>` : "not in tmux")}${kv("do not disturb", s.dnd ? esc(s.dnd_note || "on") : "")}${kv("role", esc(s.role))}${kv("focus", esc(s.focus))}${kv("helper of", s.owner ? `<span class="mono">${esc(s.owner)}</span>` : "")}${kv("24 h", a ? `${a.sent} sent · ${a.recv} received · last ${ago(a.last)}` : "no messages")}${kv("unread", s.unread ? String(s.unread) : "")}</dl>
         <div class="actions">${!readOnly() && s.pane ? `<button data-raise="${esc(s.addr)}">raise terminal</button>` : ""}<button data-goto="messages">conversations</button><button data-goto="timeline">timeline</button></div>`;
     }
   }
@@ -1305,9 +1332,9 @@ export const graphView: ViewModule = {
         <button class="gdrawer-tab" type="button" hidden aria-expanded="false" title="isolated projects: no dependency and no link (D)"></button>
         <aside class="gdrawer" hidden aria-label="Isolated projects">
           <div class="gdrawer-head"><b>Isolated projects</b><button class="ghost" data-drawer="close" aria-label="Close">✕</button></div>
-          <p class="dim">No dependency and no link. Right-click a project or a session for its actions; double-click a session to raise its terminal; drag a project onto the graph to relate it.</p>
+          <p class="dim">No dependency and no link. Right-click a project or a session for its actions; double-click a session to raise its terminal; drag a project onto the graph (or use its pin) to put it there; drag it onto another project to relate the two.</p>
           <div class="gdrawer-list"></div>
-          <label class="tog"><input type="checkbox" class="gshelf"> show them on the graph too</label>
+          <label class="tog"><input type="checkbox" class="gshelf"> show all of them on the graph</label>
         </aside>
         <div class="gghost pchip" hidden></div>
         <div class="gempty" hidden><div><b>No sessions to show.</b><br>Sessions appear here when a Claude Code or Codex session with ABX installed starts (<code>abx install</code>, then <code>abx doctor</code>).<br>If you hid quiet sessions, press <kbd>Q</kbd> to show them again.</div></div>

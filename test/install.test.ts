@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { editClaudeHooks, editCodexHooks, editCodexNotify } from "../src/install.ts";
+import { claudeCommands, editClaudeHooks, editCodexHooks, editCodexNotify } from "../src/install.ts";
 
 const cmd = (h: string) => `/usr/bin/abx hook ${h}`;
 
@@ -45,5 +45,16 @@ describe("codex notify", () => {
     const inst = editCodexHooks(doc, "install", cmd);
     expect(inst.hooks.Stop[0].hooks[0].command).toBe("/usr/bin/abx hook stop");
     expect(editCodexHooks(inst, "uninstall", cmd)).toEqual(doc);
+  });
+});
+
+describe("Claude Code slash commands", () => {
+  test("/abx-dnd runs `abx dnd` with what the user typed, and only the user starts it", () => {
+    const files = claudeCommands("/opt/abx/abx");
+    const md = files["abx-dnd.md"]!;
+    expect(md.startsWith("---\n")).toBe(true);
+    expect(md).toContain("allowed-tools: Bash(/opt/abx/abx dnd:*)");
+    expect(md).toContain("disable-model-invocation: true");
+    expect(md).toContain("!`/opt/abx/abx dnd $ARGUMENTS`");
   });
 });

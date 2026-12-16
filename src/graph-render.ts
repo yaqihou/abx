@@ -7,7 +7,7 @@ import type { Session, Status } from "./types.ts";
 const dq = (t: string) => t.replace(/[\\"]/g, (c) => "\\" + c);
 const mq = (t: string) => t.replace(/["<>]/g, (c) => ({ '"': "#quot;", "<": "#lt;", ">": "#gt;" })[c]!);
 
-export type ViewSession = Session & { unread?: number; role?: string | null; focus?: string | null; title?: string | null; owner?: string | null };
+export type ViewSession = Session & { unread?: number; role?: string | null; focus?: string | null; title?: string | null; owner?: string | null; dnd?: boolean; dnd_note?: string | null };
 
 /** Snapshot rendered by every view (GET /graph). */
 export interface ViewData {
@@ -183,6 +183,7 @@ export function renderGraphText(v: ViewData, opts: RenderOpts = {}): string {
       if (r.s?.title) extra.push(`"${r.s.title}"`);
       if (r.s?.owner) extra.push(paint(color, C.grey, `helper of ${r.s.owner}`));
       if (r.role) extra.push(paint(color, C.cyan, r.role));
+      if (r.s?.dnd) extra.push(paint(color, C.magenta, `do not disturb${r.s.dnd_note ? ` (${r.s.dnd_note})` : ""}`));
       if (r.s?.unread) extra.push(paint(color, C.magenta, `${r.s.unread} unread`));
       if (r.s?.push) extra.push("push");
       if (opts.viewer && !you && r.s) {
@@ -321,14 +322,16 @@ export function renderMermaid(v: ViewData): string {
 export function renderContext(ctx: any): string {
   const me = ctx.me;
   const lines: string[] = [];
-  lines.push(`You are ${me.addr}${me.role ? ` (role: ${me.role})` : ""}${me.focus ? `, focus: ${me.focus}` : ""}.`);
+  lines.push(`You are ${me.addr}${me.title ? ` ("${me.title}")` : ""}${me.role ? ` (role: ${me.role})` : ""}${me.focus ? `, focus: ${me.focus}` : ""}.`);
+  if (me.dnd) lines.push(`You are marked "do not disturb"${me.dnd_note ? ` (${me.dnd_note})` : ""}: other sessions cannot send you requests or notices.`);
   lines.push(
     `Project ${ctx.project.name}${ctx.project.path ? ` (${tilde(ctx.project.path)})` : ""}. ` +
       `Upstream: ${ctx.upstream.join(", ") || "none"}. Downstream: ${ctx.downstream.join(", ") || "none"}.` +
       (ctx.links.length ? ` Linked: ${ctx.links.join(", ")}.` : ""),
   );
   const row = (p: any) =>
-    `- ${p.addr}${p.title ? ` ("${p.title}")` : ""}${p.owner ? ` | helper of ${p.owner}` : ""} | ${p.harness} | ${p.status}${p.role ? ` | role: ${p.role}` : ""}${p.focus ? ` | focus: ${p.focus}` : ""}${p.unread ? ` | ${p.unread} unread` : ""}`;
+    `- ${p.addr}${p.title ? ` ("${p.title}")` : ""}${p.owner ? ` | helper of ${p.owner}` : ""} | ${p.harness} | ${p.status}${p.role ? ` | role: ${p.role}` : ""}${p.focus ? ` | focus: ${p.focus}` : ""}${p.unread ? ` | ${p.unread} unread` : ""}${p.where ? ` | where: ${p.where}` : ""}` +
+    (p.dnd ? ` | DO NOT DISTURB${p.dnd_note ? ` (${p.dnd_note})` : ""}: its user is working with it; send it nothing new` : "");
   lines.push("", `Your project's sessions (you may message all of them):`);
   lines.push(...(ctx.teammates.length ? ctx.teammates.map(row) : ["- none besides you"]));
   const flows: Flow[] = ctx.team.flows;

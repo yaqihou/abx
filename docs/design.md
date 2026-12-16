@@ -150,6 +150,10 @@ The same binary or package serves people and agents. Every command supports `--j
 
 A session keeps its project when it re-registers (daemon restart, rename).
 
+**Two names.** The address (`api/cc-2`) is ABX's own identifier and what messages are sent to; a generated name comes from the tmux pane id and means nothing to a person. The **title** is the harness's own name of the session (Claude Code's session name, or the terminal title), the one the user sees and says. ABX never asks anyone to choose between them: views and `abx_peers` show both, a title works as a recipient, and every message read from the daemon carries the titles of both ends (`from_title`, `to_title`, looked up when it is read, not stored), so a framed message starts `from api/cc-2 ("Fix flaky tests")` and a send answers `to api/cc-2 ("Fix flaky tests")`. A title is cut to 80 characters and loses quotes, bars and brackets before it goes into the frame. The tmux nudge keeps addresses only: it is typed into a pane, and a title is text someone else wrote.
+
+**Where a session is.** For sessions in tmux the daemon reads each pane's rectangle (`tmux list-panes -a`: session, window, left, top, width, height; cached for 3 s). `abx_peers` turns it into words relative to the caller (`relativePlace` in `src/tmux.ts`): "next to you, on your right (same tmux window)", "below you, to the right", "next window of your tmux session (window 3 "tests")", or the other tmux session's name. So when the user says "the session on your right", the agent finds it in `abx_peers`. Directions exist only inside one tmux window and one tmux server; ABX does not know where terminal windows are on the screen.
+
 **The tmux server** is part of the identity. `tmux` holds the socket path from `$TMUX`, and every tmux call targets that server, so several tmux servers (and test servers) work side by side.
 
 **Restarts and `--resume`.** A name is a *claim*, not a process. When the session re-registers under the same name from the same pane or the same agent PID, its queue and threads carry over. If a different live session already holds the name, the newcomer gets a suffix (`app-2`) instead of taking the name over. Registering a pane retires any older record for that pane.
@@ -326,6 +330,15 @@ Explicit flows win over pattern flows for the same pair.
 - Role and focus belong to the address, so they survive a reconnect or a daemon restart and move with a rename. `abx team clear <project>` ends a task: it drops roles, focus, flows and the pattern.
 - Only the human or a session of the project shapes its team. Flows stay inside one project; across projects, layer 1 applies.
 
+**Do not disturb.** A session can be marked "do not disturb" (`dnd` table: address, note, when, by whom). It is not a role: a role says what a session does and can be addressed (`@reviewer`); this mark says the user is working in that session and it is not there to be borrowed. It is the one place where layer 2 blocks:
+
+- another session's request or notice to it is refused (`dnd`, with a reason that says to start a helper in that project, pick another session, or ask the human); `project/*` skips it and says so;
+- replies in a thread it took part in still arrive, and so does everything from the human. It can send as before;
+- Claude Code's native `SendMessage` to it is refused the same way under `native_messages: guard` and `redirect`, unless it wrote to the sender in the last hour (native messages have no threads, so that is what an answer looks like);
+- only the session itself or the human sets or clears it: `/abx-dnd [why]` and `/abx-dnd off` in Claude Code (a slash command installed by `abx install claude`, which runs `abx dnd`), `abx_whoami(dnd=true|false)` for any harness, `abx dnd on|off <project/name>` from a shell, or the session's menu in the web monitor;
+- it follows a rename and a daemon restart, and ends when the agent exits: a new agent at the same address starts without it. `team clear` does not touch it;
+- `abx_peers`, `abx ls`, `abx graph` and the web monitor show it.
+
 **Observed topology.** Next to the declared flows, the views show recent traffic (message counts per directed pair over the last two hours). Together these show the team as planned and as it actually behaves.
 
 ### 9.3 Enforcement and derived checks
@@ -377,7 +390,7 @@ Explicit flows win over pattern flows for the same pair.
    - **arrow paths** (layered): SVG order is bands, project relations, block hulls (opaque), other lines, message dots, nodes. Dependencies are tree-like curves from the far edge of the upstream block to the near edge of the downstream one at pill height, and run behind the blocks between; an arrow against the flow (in a circle) takes the short way back. Links join the two blocks edge to edge. Member lines are not drawn: the block shows membership;
    - **dependency circles** are allowed by the graph (a warning in `parseGraph`), so the layout must take them: `layerProjects` finds the strongly connected components, orders the projects inside one by how upstream they look (downstreams minus upstreams), and reports the dependencies against that order as `back`; layering then runs on the rest. Every dependency inside a circle is drawn amber and dashed, a "⚠ dependency circle" button names the projects, and the arrow's menu offers "make it a link" (`undepend`, then `link`): a circle usually means that a relation was declared as a dependency when one side only notifies the other;
    - **legend** (floating, top right, key G; `prefs.legendOpen`, `prefs.hideLines`): the legend is the switchboard. Each kind of line has a checkbox: dependencies, links, conversations (`talk`: the purple arcs and their dots, drawing only), open blocking requests, team flows, helper-started-by; three chips choose which message kinds count as conversation (requests, replies, notices). Each row's sample is a small SVG line carrying the edge's own class (`e-dep`, `e-link`, ...), so its colour and dashes always match the graph; extra rows show a dependency in a circle and the fresh (running dashes) and old (dotted) conversation. A hidden relation stays in the simulation (so hiding moves nothing) and is only not drawn; hidden message kinds are left out of the arcs, their counts and the dots, and count as silence for "hide quiet". The view keeps room for the open legend when it fits the graph;
-   - **drawer** ("isolated", right edge, key D; `prefs.shelf`): projects with no dependency and no link are kept off the canvas and listed in a drawer as a tree: project, then its sessions (name, address, status, unread). It behaves like the graph: click selects, double-click a session raises its terminal, right-click opens the shared session and project menus, and dragging a project row onto a project (anywhere on its block) opens the same relation menu as the + handle. A checkbox puts them back on the canvas as a last band ("no dependencies");
+   - **drawer** ("isolated", right edge, key D; `prefs.shelf`): projects with no dependency and no link are kept off the canvas and listed in a drawer as a tree: project, then its sessions (name, address, status, unread). It behaves like the graph: click selects, double-click a session raises its terminal, right-click opens the shared session and project menus, and dragging a project row onto a project (anywhere on its block) opens the same relation menu as the + handle. One project can be taken out onto the canvas while it stays isolated (`prefs.onCanvas`): drop its row on empty canvas, use the pin on the row, or the menu; "Put back in the drawer" (the pin again, or the project's menu on the canvas) returns it. This is a setting of the page, so it also works on a read-only monitor. A checkbox puts all of them on the canvas as a last band ("no dependencies");
    - **name and colour**: the side panel of a selected project edits `label` and `hue` (project op `style`, see 9.1); `shortName()` and `hue()` in `util.ts` read a registry filled from the graph on every poll, so all tabs follow;
    - **look**: the canvas is a dot grid (it follows pan and zoom through CSS variables) over soft coloured light; the toolbar, legend, drawer, menu and toast are "glass" (`--glass`, `--glass-line`, `--glass-blur`: a translucent surface, a blurred backdrop, a bright top edge); blocks, pills and cards are raised with drop shadows (`--lift`) and a sheen gradient; tick boxes on the canvas are switches. SVG has no backdrop blur, so the drawing itself uses opaque surfaces with shadow and sheen;
    - **motion**: a working card has a glow breathing behind it, a comet running round its border (two dashed strokes with `pathLength`) and an arc turning round its status dot; starting turns slowly; blocked pulses red; a folded project with busy sessions pulses a dot. A message younger than 20 s travels its arc as a glowing dot with a fading tail and a ring where it arrives (fast for 6 s, then slower). The dependencies of a hovered project run as dashes from upstream to downstream. Nodes are updated by key (`syncKeyed` in `util.ts`): only a node whose markup changed is replaced, so the others keep their running animations, and a new node fades in. `prefers-reduced-motion` stops all of it (the dot rests mid-line);
@@ -422,9 +435,9 @@ Every tab shares one right-click menu per session (raise its terminal, show it i
 | `abx_send(to, subject, body?, kind=request\|notify, refs?, blocking?)` | Send. Returns at once, with the recipient's status and a delivery note. |
 | `abx_reply(thread_id, body, refs?, subject?)` | Reply in a thread; the recipient is inferred. |
 | `abx_inbox(limit?)` | Fetch unread messages and mark them read. |
-| `abx_peers()` | The caller's context: project, upstream/downstream, teammates (role, status, focus), its flows, and reachable sessions in other projects. |
+| `abx_peers()` | The caller's context: project, upstream/downstream, teammates (title, role, status, focus, where their pane is, do not disturb), its flows, and reachable sessions in other projects. |
 | `abx_wait(thread_id, timeout_s=50)` | Optionally wait for a reply (at most 300 s). |
-| `abx_whoami(name?, role?, focus?)` | Show your identity; rename yourself; set your role and current focus. |
+| `abx_whoami(name?, role?, focus?, dnd?)` | Show your identity (address and title); rename yourself; set your role and current focus; mark yourself "do not disturb" when the user asks. |
 | `abx_graph(project?)` | Both layers, annotated for the caller. |
 | `abx_graph_change(op, …)` | Team ops (`role`, `flow`, `unflow`, `pattern`, `clear`) apply at once within the caller's project; project ops (`depend`, `undepend`, `link`, `unlink`) become a proposal to the human. |
 
@@ -449,6 +462,7 @@ abx team [<project>] | role <s> <role> | focus <s> <text> | flow|unflow <a> <b> 
 abx team hub <s> [--both] | chain <a> <b> [<c>...] | mesh <project> | clear <project>
 abx install|uninstall claude|codex [--dry-run] [--hooks]
 abx end <addr> [--force]                         close a helper session
+abx dnd [on|off] [<project/name>] [-m WHY]       do not disturb (in an agent's pane: that session)
 abx raise <addr> [--no-pointer]                  focus a session's terminal window and move the mouse onto it
 abx doctor [<pane> --tmux SOCKET]                abx whoami     abx forget <addr>
 abx shim | abx hook <event>                      (internal)
@@ -464,6 +478,7 @@ All edits are idempotent, back up each file once (`*.abx-backup`), support `--dr
 
 - `claude mcp add abx -s user -e ABX_HARNESS=claude-code -- <abx> shim` (the name must come before `-e`, which takes a list). User scope matters: channels need the server in `~/.claude.json` or `.mcp.json`.
 - Hooks for `SessionStart`, `UserPromptSubmit`, `Stop`, `Notification`, `PreToolUse[SendMessage]` and `PostToolUse[SendMessage]` → `abx hook <event>` (§12). `--native` is accepted and ignored (the guard is now always installed).
+- The slash command `/abx-dnd` (`<claude config>/commands/abx-dnd.md`): it runs `abx dnd $ARGUMENTS` before the turn, so the mark does not depend on the model. Only the user can start it. A file of that name that ABX did not write is left alone.
 - Push: start the session with `claude --dangerously-load-development-channels server:abx` and confirm the one-time dialog. `skills/abx-collab/spawn-peer.sh` does both.
 
 **Codex**

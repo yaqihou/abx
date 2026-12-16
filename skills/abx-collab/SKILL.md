@@ -15,6 +15,9 @@ Sessions belong to **projects** (taken from the repository they run in). You can
 
 - `abx_peers` shows your context: project, upstream and downstream projects, teammates with role, status and focus, and where your results go.
 - When you start a new piece of work, set your focus: `abx_whoami(focus="…")`. If you were given a role, set it too: `abx_whoami(role="reviewer")`. Peers read these to stay on the same page.
+- Each session has an address (`project/name`, e.g. `api/cc-2`) and often a name in quotes next to it: what its user calls it. Use the address to send; use the quoted name when you talk to the user about it. Either works as a recipient.
+- For sessions in the same tmux, `abx_peers` also says where each one is ("next to you, on your right", "next window"). Use it when the user points at a session by its place.
+- A peer marked **do not disturb** is in use by its user: send it nothing new (ABX refuses). Set the mark on yourself only when your user asks: `abx_whoami(dnd=true)`; they can also type `/abx-dnd` and `/abx-dnd off`.
 - When a flow says your results go to someone (e.g. `reports to rev`), send your result there when you finish.
 
 ## Asking a peer

@@ -22,7 +22,7 @@ import {
 import { mergeFlows, patternFlows, type Flow, type Member, type Pattern, type TeamOp, type TeamState, DEFAULT_LABELS } from "../team.ts";
 import { newId } from "../ids.ts";
 import type { Proposal } from "../db.ts";
-import { frameMessage, nudgeText } from "../format.ts";
+import { frameMessage, nudgeText, withTitle } from "../format.ts";
 import { HUMAN, type Harness, type Kind, type Message, type Session, type Status } from "../types.ts";
 import { detectFor, nativeName, promptIsEmpty, sessionTitle } from "../detect/rules.ts";
 import * as tmux from "../tmux.ts";
@@ -107,7 +107,17 @@ export type PeerRow = Session & {
   title: string | null;
   /** For a helper started with spawn-peer.sh: the session that started it (it ends it with `abx end`). */
   owner: string | null;
+  /** Marked "do not disturb" by its user: other sessions may not start a thread with it. */
+  dnd: boolean;
+  dnd_note: string | null;
+  /** Where its tmux pane sits (session, window, rectangle); null outside tmux. */
+  place: tmux.PanePlace | null;
+  /** In a session's own context: where this peer is as seen from it ("next to you, on your right"). */
+  where?: string | null;
 };
+
+/** A native message to a "do not disturb" session passes when that session wrote to the sender this recently. */
+export const DND_ANSWER_WINDOW_MS = 60 * 60 * 1000;
 
 export interface GraphView {
   graph: Graph;
@@ -157,6 +167,8 @@ export class Broker {
   /** What each shim said about itself when it registered, and when it attached. Memory only: shims register again after a daemon restart. */
   private shims = new Map<string, { pid: number | null; build: string | null; built: number | null; started: number | null }>();
   private attachedAt = new Map<string, number>();
+  /** Pane rectangles per tmux server, read at most every few seconds. */
+  private places = new Map<string, { at: number; panes: Map<string, tmux.PanePlace> }>();
   private closing = false;
   private ticking = false;
   readonly opts: Required<BrokerOptions>;
@@ -458,6 +470,7 @@ export class Broker {
         }
       }
     }
+    const prior = this.store.getSession(addr);
     const s = this.store.upsertSession({
       addr,
       name,
@@ -476,6 +489,8 @@ export class Broker {
       transcript_path: null,
       temporary,
     });
+    // "do not disturb" belongs to one run of an agent: a new one at the same address starts without it
+    if (!prior || prior.status === "gone") this.store.setDnd(addr, false, null, "abxd");
     if (inp.previous && inp.previous !== addr) this.store.moveMember(inp.previous, addr, project, name);
     const sh = inp.shim;
     if (sh && typeof sh === "object") {
@@ -596,10 +611,17 @@ export class Broker {
     if ((inp.kind ?? "request") !== "notify") {
       throw new AbxError("bad_kind", `"${project}/*" reaches every session of ${project}; use it with kind=notify (send requests to one session)`);
     }
-    const targets = this.store.listSessions().filter((s) => s.project === project && s.addr !== inp.from);
-    if (!targets.length) throw new AbxError("unknown_recipient", `no live session in ${project}; tell the human instead`, 404);
+    const live = this.store.listSessions().filter((s) => s.project === project && s.addr !== inp.from);
+    if (!live.length) throw new AbxError("unknown_recipient", `no live session in ${project}; tell the human instead`, 404);
+    const targets = inp.from === HUMAN ? live : live.filter((s) => !this.dndOf(s.addr));
+    const skipped = live.filter((s) => !targets.includes(s)).map((s) => s.addr);
+    if (!targets.length) throw new AbxError("dnd", `every live session of ${project} is marked "do not disturb" (${skipped.join(", ")}); tell the human instead`, 403);
     const sent = targets.map((t) => this.send({ ...inp, to: t.addr }));
-    return { ...sent[0]!, note: `notice sent to ${sent.length} session(s) of ${project}: ${sent.map((x) => x.message.to_addr).join(", ")}`, fanout: sent.map((x) => x.message.id) };
+    return {
+      ...sent[0]!,
+      note: `notice sent to ${sent.length} session(s) of ${project}: ${sent.map((x) => this.who(x.message.to_addr)).join(", ")}` + (skipped.length ? `; skipped (do not disturb): ${skipped.join(", ")}` : ""),
+      fanout: sent.map((x) => x.message.id),
+    };
   }
 
   send(inp: SendInput): { message: Message; recipient: Session | null; note: string } {
@@ -641,6 +663,12 @@ export class Broker {
     if (!d.allowed) {
       this.store.audit("denied", from, { to, rule: d.rule, subject });
       throw new AbxError("denied", `graph policy denies ${from} -> ${to}: ${d.rule}`, 403);
+    }
+    // "do not disturb": nobody but the human starts a thread with it; answers in its own threads pass
+    const dnd = from !== HUMAN && kind !== "reply" ? this.dndOf(to) : null;
+    if (dnd) {
+      this.store.audit("dnd", from, { to, subject });
+      throw new AbxError("dnd", this.dndRefusal(to, dnd.note), 403);
     }
     const hop = parent ? parent.hop + 1 : 1;
     if (hop > LIMITS.maxHop) {
@@ -706,7 +734,7 @@ export class Broker {
     const note = this.deliveryNote(recipient, to);
     this.kick();
     this.wakeWaiters();
-    return { message: this.store.getMessage(id)!, recipient, note };
+    return { message: this.named(this.store.getMessage(id)!), recipient, note };
   }
 
   private deliveryNote(r: Session | null, to: string): string {
@@ -728,7 +756,7 @@ export class Broker {
       );
       this.nudges.delete(addr);
     }
-    return msgs.map((m) => this.store.getMessage(m.id)!);
+    return msgs.map((m) => this.named(this.store.getMessage(m.id)!));
   }
 
   ack(addr: string, ids: string[]): number {
@@ -754,7 +782,7 @@ export class Broker {
           got.map((m) => m.id),
           "wait",
         );
-        return got.map((m) => this.store.getMessage(m.id)!);
+        return got.map((m) => this.named(this.store.getMessage(m.id)!));
       }
       const left = deadline - Date.now();
       if (left <= 0) return [];
@@ -786,7 +814,7 @@ export class Broker {
       this.nudges.delete(addr);
       this.store.audit("deliver", addr, { via: "stop-hook", ids: msgs.map((m) => m.id) });
     }
-    return msgs.map((m) => this.store.getMessage(m.id)!);
+    return msgs.map((m) => this.named(this.store.getMessage(m.id)!));
   }
 
   notifyHuman(text: string): void {
@@ -826,14 +854,15 @@ export class Broker {
       for (const [to, msgs] of byRecipient) {
         if (to === HUMAN) {
           for (const m of msgs) this.store.markNotified(m.id, "human");
-          this.notifyHuman(`${msgs.length} new message(s) for you from ${[...new Set(msgs.map((m) => m.from_addr))].join(", ")} (abx inbox --as human)`);
+          this.notifyHuman(`${msgs.length} new message(s) for you from ${[...new Set(msgs.map((m) => this.who(m.from_addr)))].join(", ")} (abx inbox --as human)`);
           continue;
         }
         const r = this.store.getSession(to);
         if (!r || r.status === "gone") continue;
         const push = this.subscribers.get(to);
         if (r.push && push) {
-          for (const m of msgs) {
+          for (const raw of msgs) {
+            const m = this.named(raw);
             if (push(m, frameMessage(m))) {
               this.store.markNotified(m.id, "channel");
               this.store.audit("deliver", to, { via: "channel", id: m.id });
@@ -983,6 +1012,79 @@ export class Broker {
     return this.metaOf(s).title;
   }
 
+  /** The harness's own name of a session, for people: the live one, else the last one seen. */
+  titleFor(addr: string): string | null {
+    if (addr === HUMAN) return null;
+    const s = this.store.getSession(addr);
+    const live = s && s.status !== "gone" ? this.metaOf(s).title : null;
+    return live ?? this.store.nativeNames(addr).at(-1) ?? null;
+  }
+
+  /** An address with the session's own name: `proj/cc-2 ("Fix flaky tests")`. */
+  who(addr: string): string {
+    return withTitle(addr, this.titleFor(addr));
+  }
+
+  /** A message with the names of both ends, as readers get it. */
+  named(m: Message): Message {
+    return { ...m, from_title: this.titleFor(m.from_addr), to_title: this.titleFor(m.to_addr) };
+  }
+
+  // ---------------- do not disturb ----------------
+
+  /** The mark of a live session; null when it has none (or is gone). */
+  dndOf(addr: string): { note: string | null; set_at: number } | null {
+    if (addr === HUMAN) return null;
+    const d = this.store.getDnd(addr);
+    if (!d) return null;
+    const s = this.store.getSession(addr);
+    return s && s.status !== "gone" ? { note: d.note, set_at: d.set_at } : null;
+  }
+
+  private dndRefusal(addr: string, note: string | null): string {
+    return (
+      `${this.who(addr)} is marked "do not disturb" by its user${note ? ` (${note})` : ""}: it takes no new requests or notices from other sessions. Do not retry. ` +
+      `For work in ${splitAddr(addr).project}, start a helper session there (abx-collab skill: spawn-peer.sh), pick another session (abx_peers), or ask the human.`
+    );
+  }
+
+  /**
+   * Mark a session "do not disturb" or clear the mark. Only the session
+   * itself and the human may: it says "my user is working here", which no
+   * other session can know. It holds until cleared or until the agent exits.
+   */
+  setDnd(actor: string, target: string | null, on: boolean, noteIn?: string | null): { addr: string; dnd: boolean; note: string | null; changed: boolean; text: string } {
+    if (actor === HUMAN && !target) throw new AbxError("bad_target", "say which session (project/name)");
+    const addr = target ? this.resolveTarget(target, actor === HUMAN ? null : actor) : actor;
+    const s = this.store.getSession(addr);
+    if (!s || addr === HUMAN) throw new AbxError("unknown_recipient", `no session ${addr}`, 404);
+    if (actor !== HUMAN && actor !== addr) throw new AbxError("forbidden", `only ${addr} itself or the human marks it "do not disturb"`, 403);
+    if (on && s.status === "gone") throw new AbxError("gone", `${addr} is not running`, 409);
+    const note = on ? String(noteIn ?? "").trim().replace(/\s+/g, " ").slice(0, LIMITS_DND.noteChars) || null : null;
+    const changed = this.store.setDnd(addr, on, note, actor);
+    if (changed) {
+      this.store.audit("dnd_set", actor, { addr, on, note });
+      this.log(`${addr} do not disturb: ${on ? "on" : "off"}${note ? ` (${note})` : ""} (by ${actor})`);
+      this.kick();
+    }
+    const text = on
+      ? `${addr} is marked "do not disturb"${note ? ` (${note})` : ""}: other sessions cannot send it requests or notices, and are told to start a helper instead. Replies in threads it started still arrive, and so do messages from the human. Clear it with /abx-dnd off (or: abx dnd off).`
+      : `${addr} is open to other sessions again${changed ? "" : " (it was not marked)"}.`;
+    return { addr, dnd: on, note, changed, text };
+  }
+
+  /** Where a session's pane sits, from its tmux server (cached for a few seconds). */
+  private placeOf(s: Session): tmux.PanePlace | null {
+    if (!this.opts.tmux || !s.pane) return null;
+    const key = s.tmux ?? "";
+    let c = this.places.get(key);
+    if (!c || Date.now() - c.at > 3000) {
+      c = { at: Date.now(), panes: tmux.listPanes(s.tmux) };
+      this.places.set(key, c);
+    }
+    return c.panes.get(s.pane) ?? null;
+  }
+
   /**
    * Claude Code's native SendMessage, checked before it runs (native_messages
    * in projects.yaml): guard (default) applies the project graph and keeps the
@@ -995,6 +1097,12 @@ export class Broker {
     if (!addr) return { allowed: true, reason: "not an ABX session", to: null };
     const g = this.graph();
     const d = decide(g, from, addr);
+    const dnd = g.native_messages !== "allow" && d.allowed ? this.dndOf(addr) : null;
+    // native messages have no threads: an answer is a message to a session that wrote to the sender lately
+    if (dnd && this.store.countSentSince(addr, from, Date.now() - DND_ANSWER_WINDOW_MS) === 0) {
+      this.store.audit("dnd", from, { to: addr, native: true });
+      return { allowed: false, to: addr, reason: this.dndRefusal(addr, dnd.note) };
+    }
     if (g.native_messages === "redirect") {
       return {
         allowed: false,
@@ -1119,6 +1227,7 @@ export class Broker {
   peers(addr: string | null, includeGone = false): PeerRow[] {
     const g = this.graph();
     const members = new Map(this.store.members().map((m) => [m.addr, m]));
+    const marks = this.store.dndAll();
     return this.store
       .listSessions(includeGone)
       .filter((s) => s.addr !== addr)
@@ -1135,6 +1244,9 @@ export class Broker {
           focus: m?.focus ?? null,
           title: this.metaOf(s).title,
           owner: this.metaOf(s).owner,
+          dnd: s.status !== "gone" && marks.has(s.addr),
+          dnd_note: s.status !== "gone" ? marks.get(s.addr)?.note ?? null : null,
+          place: this.placeOf(s),
         };
       });
   }
@@ -1172,10 +1284,16 @@ export class Broker {
     const project = me.project;
     const team = this.team(project);
     const mine = team.members.find((m) => m.addr === addr);
-    const peers = this.peers(addr, false);
+    const here = this.placeOf(me);
+    const peers = this.peers(addr, false).map((p) => ({
+      ...p,
+      // directions make sense on one tmux server only
+      where: here && p.place && (p.tmux ?? null) === (me.tmux ?? null) ? tmux.relativePlace(here, p.place) : null,
+    }));
     const reach = reachableProjects(g, project);
+    const mark = this.dndOf(addr);
     return {
-      me: { ...me, role: mine?.role ?? null, focus: mine?.focus ?? null },
+      me: { ...me, role: mine?.role ?? null, focus: mine?.focus ?? null, title: this.titleOf(me), dnd: !!mark, dnd_note: mark?.note ?? null, place: here },
       project: { name: project, path: g.projects[project]?.path ?? null, declared: !!g.projects[project] },
       upstream: reach.filter((r) => r.relation === "upstream").map((r) => r.project),
       downstream: reach.filter((r) => r.relation === "downstream").map((r) => r.project),
@@ -1226,6 +1344,8 @@ export function sanitizeName(s: string, what: string): string {
   if (!NAME_RE.test(t)) throw new AbxError("bad_name", `invalid ${what} "${s}" (letters, digits, . _ - ; max 64)`);
   return t;
 }
+
+export const LIMITS_DND = { noteChars: 120 };
 
 function shortHarness(h: Harness): string {
   return h === "claude-code" ? "cc" : h === "antigravity" ? "agy" : h;

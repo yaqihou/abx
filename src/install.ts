@@ -5,7 +5,7 @@
  * (<file>.abx-backup). --dry-run prints what would change.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { selfCommand, health } from "./client.ts";
@@ -92,6 +92,46 @@ export function editClaudeHooks(settings: any, mode: "install" | "uninstall", co
   return s;
 }
 
+const COMMAND_MARK = "<!-- installed by `abx install claude`; changes here are overwritten -->";
+
+/** Slash commands ABX adds to Claude Code: file name -> content. `abx` is the shell command that runs ABX. */
+export function claudeCommands(abx: string): Record<string, string> {
+  return {
+    "abx-dnd.md": `---
+description: 'ABX: mark this session "do not disturb" for other agent sessions ("/abx-dnd off" clears it)'
+argument-hint: "[off | why, in plain words]"
+allowed-tools: Bash(${abx} dnd:*)
+disable-model-invocation: true
+---
+${COMMAND_MARK}
+!\`${abx} dnd $ARGUMENTS\`
+
+The line above is what ABX answered when this session was marked. Tell the user what it says in one short sentence, and do nothing else.
+`,
+  };
+}
+
+function installCommands(mode: "install" | "uninstall", dir: string, dry: boolean): void {
+  for (const [name, content] of Object.entries(claudeCommands(abxShell()))) {
+    const file = join(dir, name);
+    const ours = existsSync(file) && readFileSync(file, "utf8").includes(COMMAND_MARK);
+    if (mode === "install") {
+      if (existsSync(file) && !ours) {
+        console.log(`keep ${file} (not written by abx)`);
+        continue;
+      }
+      console.log(`${dry ? "would write" : "write"} ${file} (slash command /${name.replace(/\.md$/, "")})`);
+      if (!dry) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(file, content);
+      }
+    } else if (ours) {
+      console.log(`${dry ? "would remove" : "remove"} ${file}`);
+      if (!dry) rmSync(file);
+    }
+  }
+}
+
 function installClaude(mode: "install" | "uninstall", o: Opts): number {
   const file = claudeSettingsFile();
   const settings = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
@@ -102,6 +142,7 @@ function installClaude(mode: "install" | "uninstall", o: Opts): number {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(next, null, 2) + "\n");
   }
+  installCommands(mode, join(dirname(file), "commands"), o.dryRun);
   const [bin, ...pre] = abxCommand();
   if (mode === "install") {
     spawnSync("claude", ["mcp", "remove", "-s", "user", "abx"], { stdio: "ignore" });
@@ -118,6 +159,7 @@ the session to load ABX as a channel, which is a research-preview feature:
 
 and accept the one-time "local development" prompt. Without the flag, messages are still
 delivered: at the end of each turn (Stop hook) or by a short tmux prompt when the session is idle.
+/abx-dnd in a session marks it "do not disturb" for other sessions (/abx-dnd off clears it).
 Name a session with ABX_NAME=<name> (or rename its tmux window). Its project is taken from the repository it runs in, or ABX_PROJECT=<project>.`);
   } else {
     run(["claude", "mcp", "remove", "-s", "user", "abx"], o.dryRun);

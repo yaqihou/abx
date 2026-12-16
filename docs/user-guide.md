@@ -82,8 +82,11 @@ Who works with whom. Projects are pills; their sessions are cards.
   click for details, right-click a project or a session for the same actions
   (raise its terminal, show it in other tabs, copy its address, …),
   double-click a session to raise its terminal, and drag a project onto a
-  project in the graph to relate the two. Tick "show them on the graph too"
-  to bring them back as a last band.
+  project in the graph to relate the two. To see one of them on the graph
+  while it stays isolated, drag it onto an empty part of the graph or click
+  the pin on its row; click the pin again, or right-click the project and
+  choose "Put back in the drawer", to return it. Tick "show all of them on
+  the graph" to bring every one back as a last band.
 - **⚠ dependency circle** appears when projects depend on each other in a
   circle; those arrows are amber. A dependency means "cannot work without":
   when one side only notifies the other, click that arrow and choose "make it
@@ -114,6 +117,11 @@ Who works with whom. Projects are pills; their sessions are cards.
 Every session in a table: sort by any column, search, filter by status, group
 by project. Click a row to select it, double-click or `Enter` to raise its
 terminal (tmux sessions only), `⋯` for more actions.
+
+A session with the **dnd** tag is marked "do not disturb": its user is
+working in it, so other sessions cannot send it requests or notices (they are
+told to start a helper instead). Set or clear it from the session's menu
+here, or in the session itself with `/abx-dnd` and `/abx-dnd off`.
 
 ### Projects
 

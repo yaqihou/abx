@@ -117,7 +117,7 @@ function person(s: Session, status: string, now: number): string {
   const statusWord = status === "blocked" ? "waiting for you" : status;
   const sub = `${s.owner ? "helper · " : ""}${statusWord}`;
   const sel = state.selected?.kind === "session" && state.selected.addr === s.addr ? " sel" : "";
-  const tip = `${s.addr}${s.title ? "\n“" + s.title + "”" : ""}\n${status}${s.role ? " · " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}\n(click: select · double-click: raise · right-click: actions)`;
+  const tip = `${s.addr}${s.title ? "\n“" + s.title + "”" : ""}\n${status}${s.dnd ? " · do not disturb" : ""}${s.role ? " · " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}\n(click: select · double-click: raise · right-click: actions)`;
   return `<g class="of-person st-${esc(status)}${sel}" data-addr="${esc(s.addr)}"><title>${esc(anonymize ? "agent" : tip)}</title>
     <rect x="-21" y="-36" width="42" height="48" rx="9" fill="#2a2f38"/>
     ${body}${laptop}

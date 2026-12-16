@@ -54,6 +54,9 @@ export interface Message {
   answered_at: number | null;
   expires_at: number | null;
   delivered_via: string | null;
+  /** The harness's own names of both ends when the message was read from the daemon (not stored). */
+  from_title?: string | null;
+  to_title?: string | null;
 }
 
 export const HUMAN = "human";

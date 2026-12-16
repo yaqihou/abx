@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { paths, ensureDirs, type Paths } from "./paths.ts";
 import { api, ApiError, ensureDaemon, health } from "./client.ts";
-import { ago, frameInbox, messageLine } from "./format.ts";
+import { ago, frameInbox, messageLine, withTitle } from "./format.ts";
 import { renderDependencyTree, renderDot, renderGraphText, renderMatrix, renderMermaid, type ViewData } from "./graph-render.ts";
 import { deriveProject, describeOp, downstreamOf, initGraphFile, linksOf, loadGraph, projectNames, upstreamOf } from "./graph.ts";
 import { describePattern, type TeamState } from "./team.ts";
@@ -71,6 +71,8 @@ Sessions & messages
       [--no-daemon] [--remote-edit]  under a supervisor: port from $PORT, host names from CC_HOSTS
   raise <addr> [--no-pointer]        focus a session's terminal window (tmux pane, window, mouse)
   end <addr> [--force]               close a helper session (its owner, the helper itself, or you)
+  dnd [on|off] [<addr>] [-m WHY]     do not disturb: other sessions cannot start a thread with it
+                                     (in an agent's pane: that session, as /abx-dnd does; else name one)
   forget <addr>                      drop a session record
 
 Graph, layer 1: projects (stable; who may talk across projects)
@@ -130,7 +132,7 @@ async function client(p: Paths): Promise<void> {
   await ensureDaemon(p);
 }
 
-function sessionRow(s: Session & { unread?: number; title?: string | null }): string {
+function sessionRow(s: Session & { unread?: number; title?: string | null; dnd?: boolean }): string {
   const cols = [
     s.addr.padEnd(28),
     s.harness.padEnd(12),
@@ -139,7 +141,7 @@ function sessionRow(s: Session & { unread?: number; title?: string | null }): st
     (s.push ? "push" : "nudge").padEnd(6),
     `${s.unread ?? 0}`.padStart(3),
     ago(s.status_at).padStart(5),
-    s.title ?? "",
+    [s.dnd ? "[dnd]" : "", s.title ?? ""].filter(Boolean).join(" "),
   ];
   return cols.join(" ");
 }
@@ -202,7 +204,7 @@ async function main(argv: string[]): Promise<number> {
         refs: (a.flags.ref as string[]) ?? [],
         blocking: !!a.flags.blocking,
       });
-      out(json, r, () => (r.fanout ? r.note : `sent ${r.message.id} (thread ${r.message.thread_id}) ${r.message.from_addr} -> ${r.message.to_addr}\n${r.note}`));
+      out(json, r, () => (r.fanout ? r.note : `sent ${r.message.id} (thread ${r.message.thread_id}) ${r.message.from_addr} -> ${withTitle(r.message.to_addr, r.message.to_title)}\n${r.note}`));
       return 0;
     }
 
@@ -213,7 +215,7 @@ async function main(argv: string[]): Promise<number> {
       await client(p);
       const from = await asAddr(p, a);
       const r = await api(p, "/reply", { from, thread_id: thread, body: await bodyArg(a), refs: (a.flags.ref as string[]) ?? [] });
-      out(json, r, () => `replied ${r.message.id} -> ${r.message.to_addr}\n${r.note}`);
+      out(json, r, () => `replied ${r.message.id} -> ${withTitle(r.message.to_addr, r.message.to_title)}\n${r.note}`);
       return 0;
     }
 
@@ -301,6 +303,22 @@ async function main(argv: string[]): Promise<number> {
       const me = ref ? (await api<{ session: Session | null }>(p, "/whoami", { pane: ref.pane, tmux: ref.socket })).session : null;
       const r = await api<{ ended: string; note: string }>(p, "/end", { actor: me?.addr ?? "human", target: rest[0], force: !!a.flags.force });
       out(json, r, () => r.note);
+      return 0;
+    }
+
+    case "dnd": {
+      const p = paths();
+      await client(p);
+      // abx dnd | abx dnd on|off [addr] | abx dnd <reason words> (the slash command passes its arguments as they are)
+      const word = (rest[0] ?? "").toLowerCase();
+      const on = !["off", "clear", "false", "0", "no"].includes(word);
+      const args = ["on", "off", "clear", "true", "false", "1", "0", "yes", "no"].includes(word) ? rest.slice(1) : rest;
+      const target = args.length === 1 && (args[0]!.includes("/") || !on) ? args[0]! : null;
+      const note = typeof a.flags.message === "string" ? a.flags.message : target ? null : args.join(" ") || null;
+      const { callerIdent } = await import("./hook.ts");
+      const who = typeof a.flags.as === "string" ? { actor: a.flags.as } : callerIdent();
+      const r = await api<{ addr: string; dnd: boolean; text: string }>(p, "/dnd", { ...who, target, on, note });
+      out(json, r, () => r.text);
       return 0;
     }
 

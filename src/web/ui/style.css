@@ -258,6 +258,12 @@ svg.dragging { cursor: grabbing; }
 .shelf .grip { color: var(--faint); font-size: 10px; letter-spacing: -2px; opacity: .55; }
 .shelf:hover .grip { opacity: 1; }
 .shelf .cnt { margin-left: auto; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.shelf .pin { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-radius: 6px; background: transparent; border-color: transparent; color: var(--faint); cursor: pointer; }
+.shelf .pin svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; }
+.shelf .pin:hover { color: var(--text); background: color-mix(in oklab, var(--pc) 16%, transparent); }
+.shelf .pin[aria-pressed=true] { color: var(--p-text); }
+.shelf .pin[aria-pressed=true] svg { fill: currentColor; }
+.shelf.out .pchip { box-shadow: 0 0 0 1.5px var(--p-line); }
 .skids { position: relative; padding: 0 6px 6px 20px; }
 .skids::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 19px; border-left: 1.5px solid color-mix(in srgb, var(--p-line) 35%, transparent); }
 .skid { position: relative; display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: 7px; cursor: pointer; font-size: 12px; transition: background .12s; }
@@ -329,6 +335,7 @@ svg.focusing .ghulls { opacity: .45; }
 .snode .frame { fill: var(--panel); stroke: color-mix(in srgb, var(--text) 13%, transparent); stroke-width: 1; filter: drop-shadow(0 2px 4px var(--lift)); transition: stroke .15s, stroke-width .15s; }
 .snode:hover .frame { stroke: color-mix(in srgb, var(--c) 60%, var(--line-hi)); stroke-width: 1.6; }
 .snode.helper .frame { stroke-dasharray: 4 3; }
+.snode.dnd .frame { stroke: color-mix(in srgb, var(--blocked) 55%, transparent); }
 .snode.sel .frame { stroke: var(--flow); stroke-width: 2.2; filter: drop-shadow(0 0 7px color-mix(in srgb, var(--flow) 55%, transparent)); }
 .snode .bar { fill: var(--c); opacity: .9; }
 .snode .dot { fill: var(--c); }
@@ -404,6 +411,7 @@ td.acts { white-space: nowrap; text-align: right; }
 .tag { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--card-hi); color: var(--dim); margin-left: 4px; }
 .tag.helper { color: var(--flow); }
 .tag.notmux { color: var(--faint); }
+.tag.dnd { color: var(--blocked); background: color-mix(in srgb, var(--blocked) 12%, transparent); }
 .statusbar { display: flex; gap: 6px; }
 .statusbar button[aria-pressed="true"] { border-color: var(--flow); color: var(--text); background: var(--card-hi); }
 

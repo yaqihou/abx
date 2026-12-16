@@ -16,6 +16,9 @@ export interface Session {
   role: string | null;
   focus: string | null;
   owner: string | null;
+  /** Marked "do not disturb": other sessions may not start a thread with it. */
+  dnd?: boolean;
+  dnd_note?: string | null;
   unread: number;
   temporary?: boolean;
   registered_at?: number;
@@ -107,7 +110,8 @@ export type Edit =
   | { kind: "project"; change: ProjectOp }
   | { kind: "decide"; id: string; approve: boolean }
   | { kind: "forget"; addr: string }
-  | { kind: "end"; addr: string; force?: boolean };
+  | { kind: "end"; addr: string; force?: boolean }
+  | { kind: "dnd"; addr: string; on: boolean };
 
 /** One tab of the page. */
 export interface ViewModule {

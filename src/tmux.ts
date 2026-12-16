@@ -46,6 +46,63 @@ export function paneInfo(ref: PaneRef): { title: string; window: string; session
   return { title, window, session, command, owner: ownerPane === id ? owner : "" };
 }
 
+/** Where a pane sits: its tmux session and window, and its rectangle inside the window (in cells). */
+export interface PanePlace {
+  session: string;
+  window: string; // window name
+  window_index: number;
+  pane_index: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Every pane of a tmux server with its place, by pane id. */
+export function listPanes(socket: string | null): Map<string, PanePlace> {
+  const sep = "<<abx>>";
+  const f = ["pane_id", "session_name", "window_name", "window_index", "pane_index", "pane_left", "pane_top", "pane_width", "pane_height"];
+  const r = run(socket, ["list-panes", "-a", "-F", f.map((x) => `#{${x}}`).join(sep)]);
+  const out = new Map<string, PanePlace>();
+  if (!r.ok) return out;
+  for (const line of r.out.split("\n")) {
+    const [id, session = "", window = "", wi, pi, l, t, w, h] = line.split(sep);
+    if (!id || h === undefined) continue;
+    // a window linked into two sessions lists its panes twice: keep the first
+    if (!out.has(id)) out.set(id, { session, window, window_index: Number(wi), pane_index: Number(pi), left: Number(l), top: Number(t), width: Number(w), height: Number(h) });
+  }
+  return out;
+}
+
+/**
+ * Where pane `b` is as seen from pane `a` of the same server, in words a
+ * person would use ("next to you, on your right"). Directions exist only
+ * inside one tmux window; beyond it the window or tmux session is named.
+ */
+export function relativePlace(a: PanePlace, b: PanePlace): string {
+  if (a.session !== b.session) return `tmux session "${b.session}", window ${b.window_index}${b.window ? ` "${b.window}"` : ""}`;
+  if (a.window_index !== b.window_index) {
+    const d = b.window_index - a.window_index;
+    return `${d === 1 ? "next window" : d === -1 ? "previous window" : "another window"} of your tmux session (window ${b.window_index}${b.window ? ` "${b.window}"` : ""})`;
+  }
+  const overlap = (a0: number, an: number, b0: number, bn: number) => Math.min(a0 + an, b0 + bn) - Math.max(a0, b0) > 0;
+  const rows = overlap(a.top, a.height, b.top, b.height), cols = overlap(a.left, a.width, b.left, b.width);
+  const right = b.left >= a.left + a.width, left = b.left + b.width <= a.left, below = b.top >= a.top + a.height, above = b.top + b.height <= a.top;
+  // panes that touch are one separator cell apart
+  const touch = (gap: number) => gap <= 1;
+  let dir: string, near = false;
+  if (rows && (right || left)) {
+    dir = right ? "on your right" : "on your left";
+    near = touch(right ? b.left - (a.left + a.width) : a.left - (b.left + b.width));
+  } else if (cols && (below || above)) {
+    dir = below ? "below you" : "above you";
+    near = touch(below ? b.top - (a.top + a.height) : a.top - (b.top + b.height));
+  } else if (right || left || below || above) {
+    dir = `${above ? "above" : below ? "below" : "level with"} you, to the ${right ? "right" : "left"}`;
+  } else return "same tmux window";
+  return `${near ? "next to you, " : ""}${dir} (same tmux window)`;
+}
+
 /** Pane options set by spawn-peer.sh: who started a helper, and the helper's own pane id. */
 export const OWNER_OPTION = "@abx_owner";
 export const OWNER_PANE_OPTION = "@abx_owner_pane";

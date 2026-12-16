@@ -37,6 +37,12 @@ function caller(): { pane?: string; tmux?: string | null; pid?: number } {
   return { pane: ref?.pane, tmux: ref?.socket ?? null, pid: agent?.pid };
 }
 
+/** How the daemon finds the session a command was run from: its tmux pane, else the agent process above it. */
+export function callerIdent(): { pane?: string; tmux?: string | null; pid?: number } {
+  const who = caller();
+  return who.pane ? { pane: who.pane, tmux: who.tmux } : who.pid ? { pid: who.pid } : {};
+}
+
 async function withTimeout<T>(p: Promise<T>, ms = 2500): Promise<T | null> {
   return Promise.race([p, Bun.sleep(ms).then(() => null)]);
 }

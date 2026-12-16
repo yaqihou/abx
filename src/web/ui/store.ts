@@ -29,6 +29,8 @@ export interface Prefs {
   legendOpen: boolean;
   /** Graph: projects with no relation wait in the drawer instead of on the canvas. */
   shelf: boolean;
+  /** Graph: isolated projects the user took out of the drawer, onto the canvas. */
+  onCanvas: string[];
   /** Graph: where the user put a project, per layered layout: its lane and its place along it. */
   places: { lr: Record<string, { lane: number; at: number }>; td: Record<string, { lane: number; at: number }> };
   /** "system" follows prefers-color-scheme. */
@@ -36,7 +38,7 @@ export interface Prefs {
 }
 
 const DEFAULT_PREFS: Prefs = {
-  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, places: { lr: {}, td: {} }, theme: "system",
+  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, onCanvas: [], places: { lr: {}, td: {} }, theme: "system",
 };
 
 function loadPrefs(): Prefs {
@@ -46,6 +48,7 @@ function loadPrefs(): Prefs {
     p.places = { lr: { ...(p.places?.lr ?? {}) }, td: { ...(p.places?.td ?? {}) } };
     if (!Array.isArray(p.hideLines)) p.hideLines = [];
     if (!Array.isArray(p.collapsed)) p.collapsed = [];
+    if (!Array.isArray(p.onCanvas)) p.onCanvas = [];
     if (typeof p.span !== "number") p.span = DAY_MS;
     return p;
   } catch {

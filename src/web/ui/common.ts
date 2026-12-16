@@ -127,6 +127,8 @@ export function sessionMenu(ev: MouseEvent, s: Session, extra: MenuEntry[] = [])
   if (s.pane) items.push({ label: `Copy tmux pane id (${s.pane})`, run: () => copy(s.pane!) });
   if (!ro) {
     items.push("-");
+    items.push(editItem(s.dnd ? "Clear “do not disturb”" : "Mark “do not disturb”", { kind: "dnd", addr: s.addr, on: !s.dnd },
+      { hint: s.dnd ? "other sessions may write to it again" : "other sessions cannot send it requests or notices; they start a helper instead (in the session: /abx-dnd)" }));
     if (s.owner) items.push(editItem("End helper (close its pane)", { kind: "end", addr: s.addr }, { danger: true }));
     items.push(editItem("Forget the record", { kind: "forget", addr: s.addr }, { danger: true, hint: "it returns if the session is still running" }));
   }

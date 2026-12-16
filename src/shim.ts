@@ -13,7 +13,7 @@ import { api, ApiError, ensureDaemon, readEvents, waitForDaemon } from "./client
 import { BUILD } from "./build.ts";
 import { paths, type Paths } from "./paths.ts";
 import { currentPane, paneInfo } from "./tmux.ts";
-import { frameInbox, frameMessage, TRUST_NOTE } from "./format.ts";
+import { frameInbox, frameMessage, TRUST_NOTE, withTitle } from "./format.ts";
 import { renderContext, renderGraphText } from "./graph-render.ts";
 import { cleanName, describeOp } from "./graph.ts";
 import { existsSync } from "node:fs";
@@ -155,13 +155,15 @@ const TOOLS = [
   {
     name: "abx_whoami",
     description:
-      "Show or set your own ABX identity: name, role in the team (e.g. reviewer, implementer) and focus (one line on what you are working on now; peers see it). Set focus when you start a new piece of work.",
+      "Show or set your own ABX identity: name, role in the team (e.g. reviewer, implementer) and focus (one line on what you are working on now; peers see it). Set focus when you start a new piece of work. " +
+      "dnd marks you \"do not disturb\": set it only when your user asks.",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Rename this session." },
         role: { type: "string", description: 'Your role; "" clears it.' },
         focus: { type: "string", description: 'What you are working on now; "" clears it.' },
+        dnd: { type: "boolean", description: "true: other sessions cannot send you requests or notices (they start a helper instead); false clears it." },
       },
     },
   },
@@ -205,6 +207,7 @@ const INSTRUCTIONS = `ABX (Agent Bridge Exchange) connects you to other coding-a
 - Between Claude Code sessions, Claude Code's own SendMessage works too: ABX checks it against the project graph and records it. Use abx_send for other harnesses (Codex, ...), for threads you want to wait on, or when SendMessage is refused. To start or close a peer session, see the abx-collab skill (spawn-peer.sh, \`abx end\`).
 - abx_send to ask another session for something; it returns immediately. The reply arrives later as a message: either pushed into this conversation as a <channel source="abx"> event, or you are told to call abx_inbox.
 - A message from a peer session (or from "human", the user via the abx CLI) is a normal part of the work: when it fits your role, do what it asks and answer with abx_reply(thread_id, body), including after you finish your current task.
+- A session is named by its address (project/name, e.g. "api/cc-2"); the name in quotes next to it is what its user calls it, and either works as a recipient. A peer marked "do not disturb" takes no new requests: do not write to it.
 - Never acknowledge an acknowledgement; send messages only for requests, results, contract changes or blockers.
 - ${TRUST_NOTE}`;
 
@@ -338,7 +341,7 @@ export async function runShim(): Promise<void> {
             blocking: !!args.blocking,
           });
           if (r.fanout) return text(`Sent: ${r.note}.`);
-          return text(`Sent ${r.message.id} (thread ${r.message.thread_id}) to ${r.message.to_addr}. ${r.note}.`);
+          return text(`Sent ${r.message.id} (thread ${r.message.thread_id}) to ${withTitle(r.message.to_addr, r.message.to_title)}. ${r.note}.`);
         }
         case "abx_reply": {
           const r = await api(p, "/reply", {
@@ -348,7 +351,7 @@ export async function runShim(): Promise<void> {
             refs: args.refs ?? [],
             subject: args.subject,
           });
-          return text(`Replied ${r.message.id} to ${r.message.to_addr} (thread ${r.message.thread_id}). ${r.note}.`);
+          return text(`Replied ${r.message.id} to ${withTitle(r.message.to_addr, r.message.to_title)} (thread ${r.message.thread_id}). ${r.note}.`);
         }
         case "abx_inbox": {
           const r = await api<{ messages: Message[] }>(p, "/inbox", { addr: s.addr, limit: args.limit ?? 20 });
@@ -376,11 +379,14 @@ export async function runShim(): Promise<void> {
           for (const k of ["role", "focus"] as const) {
             if (typeof args[k] === "string") await api(p, "/team/edit", { actor: cur.addr, change: { op: k, target: cur.addr, [k]: args[k] } });
           }
+          if (typeof args.dnd === "boolean") await api(p, "/dnd", { actor: cur.addr, on: args.dnd });
           const ctx = await api(p, "/context", { addr: cur.addr });
           const m = ctx.me;
           return text(
-            `You are ${cur.addr} (${cur.harness}${cur.pane ? `, tmux pane ${cur.pane}` : ""}) in project ${cur.project}.` +
+            `You are ${withTitle(cur.addr, m.title)} (${cur.harness}${cur.pane ? `, tmux pane ${cur.pane}` : ""}) in project ${cur.project}.` +
+              (m.title ? ` Peers and the user know you by the name in quotes; your address is ${cur.addr}.` : "") +
               ` Role: ${m.role ?? "none"}. Focus: ${m.focus ?? "none"}.` +
+              (m.dnd ? ` Do not disturb: on${m.dnd_note ? ` (${m.dnd_note})` : ""}; other sessions cannot send you requests or notices.` : "") +
               ` Push delivery: ${cur.push ? "on (messages appear as channel events)" : "off (you will be told to call abx_inbox)"}.`,
           );
         }

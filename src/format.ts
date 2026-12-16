@@ -6,6 +6,12 @@ export function escapeBody(s: string): string {
   return s.replace(/<\/?channel/gi, (m) => m.replace("<", "&lt;")).replace(/\u0000/g, "");
 }
 
+/** An address with the session's own name, when it has one: `proj/cc-2 ("Fix flaky tests")`. */
+export function withTitle(addr: string, title: string | null | undefined): string {
+  const t = escapeBody(String(title ?? "")).replace(/[\r\n|"\]]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return t ? `${addr} ("${t}")` : addr;
+}
+
 /** Text of one message as an agent sees it (inbox, channel push, Stop-hook delivery). */
 export function frameMessage(m: Message): string {
   const kindNote =
@@ -17,7 +23,8 @@ export function frameMessage(m: Message): string {
         ? "reply to your earlier message"
         : "notice: no reply needed";
   const lines = [
-    `[ABX message ${m.id} | thread ${m.thread_id} | from ${m.from_addr} | ${kindNote}]`,
+    // the address is what to write to; the name in quotes is what the user calls that session
+    `[ABX message ${m.id} | thread ${m.thread_id} | from ${withTitle(m.from_addr, m.from_title)} | ${kindNote}]`,
     `Subject: ${escapeBody(m.subject)}`,
   ];
   if (m.refs.length) lines.push(`Refs: ${m.refs.map(escapeBody).join(", ")}`);

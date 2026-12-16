@@ -223,6 +223,13 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
           case "GET /sessions":
             return json({ sessions: broker.store.listSessions(url.searchParams.get("all") === "1") });
 
+          case "POST /dnd": {
+            // the caller marks itself (hooks and the CLI name it by pane or pid); the human names a session
+            const self = body.actor ? null : resolveCaller(broker, body);
+            const actor = body.actor ? String(body.actor) : self && self.status !== "gone" ? self.addr : HUMAN;
+            return json(broker.setDnd(actor, body.target ? String(body.target) : null, body.on !== false, body.note ?? null));
+          }
+
           case "POST /end":
             return json(broker.endSession(String(body.actor ?? HUMAN), String(body.target), !!body.force));
 
@@ -237,7 +244,7 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
             const thread = url.searchParams.get("thread");
             if (thread) {
               const tid = broker.store.resolveId(thread, "thread_id");
-              return json({ messages: tid ? broker.store.thread(tid) : [] });
+              return json({ messages: tid ? broker.store.thread(tid).map((m) => broker.named(m)) : [] });
             }
             const limit = Number(url.searchParams.get("limit") ?? 50);
             const addr = url.searchParams.get("addr") ?? undefined;
