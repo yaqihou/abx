@@ -379,6 +379,7 @@ svg.focusing .ghulls { opacity: .45; }
 .e-talk.fresh { stroke-dasharray: 7 5; animation: flow 1.2s linear infinite; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--talk) 70%, transparent)); }
 .e-talk.old { stroke-dasharray: 2 5; }
 .e-talk.e-inner { stroke: var(--inner); }
+.sw .e-talk.e-inner { stroke-width: 1.2; }
 .e-wait { stroke: var(--wait); fill: none; stroke-width: 2; stroke-dasharray: 3 4; animation: flow 1s linear infinite reverse; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--wait) 60%, transparent)); }
 .e-new { stroke: var(--flow); stroke-width: 2; stroke-dasharray: 6 4; fill: none; pointer-events: none; animation: flow .8s linear infinite; }
 .gedges .hit, .gunder .hit { stroke: transparent; stroke-width: 14; fill: none; cursor: pointer; }

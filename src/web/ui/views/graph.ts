@@ -474,9 +474,11 @@ function buildDom() {
   edges.forEach((e, i) => {
     let style = "", cls = `e-${e.kind}`, marks = "", tip = "";
     if (e.kind === "talk" || e.kind === "inner") {
-      const w = Math.min(5, 1.4 + Math.log2(e.n!));
+      // talk inside a project is worth seeing but not the main story: thinner and lighter
+      const inner = e.kind === "inner";
+      const w = inner ? Math.min(2.2, 0.9 + Math.log2(e.n!) * 0.4) : Math.min(5, 1.4 + Math.log2(e.n!));
       const age = now - e.last!;
-      const op = !history ? Math.max(0.3, 1 - (age / LIVE_MS) * 0.7) : age < 3600e3 ? 0.95 : 0.55;
+      const op = (!history ? Math.max(0.3, 1 - (age / LIVE_MS) * 0.7) : age < 3600e3 ? 0.95 : 0.55) * (inner ? 0.75 : 1);
       style = ` style="stroke-width:${w.toFixed(1)};opacity:${op.toFixed(2)}"`;
       cls += age < FRESH_MS ? " fresh" : history && age > 3600e3 ? " old" : "";
       const mk = e.kind === "inner" ? "a-inner" : "a-talk";
