@@ -42,7 +42,7 @@ export function paneInfo(ref: PaneRef): { title: string; window: string; session
   // tmux exits 0 with empty fields for a pane that does not exist
   if (id !== ref.pane) return null;
   // user options are inherited (pane < window < session), so an owner counts
-  // only on the very pane spawn-peer.sh started: a pane split off later is not a helper
+  // only on the very pane abx spawn started: a pane split off later is not a helper
   return { title, window, session, command, owner: ownerPane === id ? owner : "" };
 }
 
@@ -103,7 +103,7 @@ export function relativePlace(a: PanePlace, b: PanePlace): string {
   return `${near ? "next to you, " : ""}${dir} (same tmux window)`;
 }
 
-/** Pane options set by spawn-peer.sh: who started a helper, and the helper's own pane id. */
+/** Pane options set by abx spawn: who started a helper, and the helper's own pane id. */
 export const OWNER_OPTION = "@abx_owner";
 export const OWNER_PANE_OPTION = "@abx_owner_pane";
 
@@ -169,4 +169,38 @@ export function sessionClients(socket: string | null, session: string): { pid: n
     .filter((f) => f[2] === session)
     .map((f) => ({ pid: Number(f[0]), tty: f[1] ?? "", activity: Number(f[3]) || 0 }))
     .sort((a, b) => b.activity - a.activity);
+}
+
+/** The sessions of a tmux server, with the folder each was started in. */
+export function listSessions(socket: string | null): { name: string; path: string; windows: number }[] {
+  const sep = "<<abx>>";
+  const r = run(socket, ["list-sessions", "-F", ["#{session_name}", "#{session_path}", "#{session_windows}"].join(sep)]);
+  if (!r.ok) return [];
+  return r.out
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.split(sep))
+    .map(([name = "", path = "", w = "0"]) => ({ name, path, windows: Number(w) || 0 }));
+}
+
+/** tmux's own spelling of a session name: "." and ":" become "_" (my.site -> my_site). */
+export function tmuxSessionName(s: string): string {
+  return s.replace(/[.:]/g, "_");
+}
+
+/** Start a detached tmux session in `dir`. */
+export function newSession(socket: string | null, name: string, dir: string): { ok: boolean; err: string } {
+  const r = run(socket, ["new-session", "-d", "-s", name, "-c", dir]);
+  return { ok: r.ok, err: r.err.trim() };
+}
+
+/** Open a window running `command` (a shell command line) in a session; returns its pane id. */
+export function newWindow(socket: string | null, session: string, name: string, dir: string, command: string): { pane: string | null; err: string } {
+  // "=name:" matches that session exactly, never by prefix
+  const r = run(socket, ["new-window", "-P", "-F", "#{pane_id}", "-t", `=${session}:`, "-n", name, "-c", dir, command]);
+  return { pane: r.ok ? r.out.trim() : null, err: r.err.trim() };
+}
+
+export function setPaneOption(ref: PaneRef, option: string, value: string): boolean {
+  return run(ref.socket, ["set-option", "-p", "-t", ref.pane, option, value]).ok;
 }

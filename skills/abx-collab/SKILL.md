@@ -52,22 +52,23 @@ You may learn it from the user, the code or past history. A new relation applies
 
 ## Starting and ending a peer session (tmux)
 
-The script `spawn-peer.sh` sits in this skill's folder, next to this file. Run it from your own pane, so it records you as the session's owner:
+Run `abx spawn` from your own pane, so it records you as the session's owner:
 
 ```bash
-<this skill's folder>/spawn-peer.sh - <target project dir> <name> [claude|codex] [brief-file]
+abx spawn <target project dir | project name> <name> [--harness claude|codex] [--brief FILE | -m "brief"]
 ```
 
-`-` puts the window in the tmux session named after the project folder (give a session name to choose another). The script does the following:
+(`spawn-peer.sh - <dir> <name> [claude|codex] [brief-file]` in this skill's folder does the same.) Add `--dry-run` to see where it would go first. It does the following:
 
-- opens a window named `<name>` in that tmux session, working in `<dir>`;
+- opens a window named `<name>` in the project's tmux session: the one the project's `.abx-project` names, else a tmux session already started in the project's folder, else one named after the folder, else a new one. A git worktree counts as its main checkout's project, so its window joins the main project's tmux session. Pass `--session` only when the user asks for another;
+- works in `<dir>` (a worktree stays the worktree);
 - marks the new pane with you as owner (`@abx_owner`, pane-level: a pane split off later is not your helper), which `abx end` checks;
-- sets `ABX_NAME` (the project follows from `<dir>`; set `ABX_SPAWN_PROJECT` to force one);
+- sets `ABX_NAME` (the project follows from `<dir>`; `--project` forces one);
 - starts Claude Code with the ABX channel (so messages wake it), or Codex;
 - confirms the ABX development-channel prompt;
 - sends the brief as the first prompt.
 
-It doesn't accept folder-trust prompts: trust project folders once by hand. Then `abx_send` the request to the new name. Messaging across projects needs a recorded relation (see above).
+It doesn't accept folder-trust prompts (exit code 3; the brief is not sent): trust project folders once by hand. Then `abx_send` the request to the new name. Messaging across projects needs a recorded relation (see above).
 
 To close a session you started: `abx end <project>/<name>` (shell). Only its owner, the session itself, or the human may end it, and ABX refuses one that is `working` or `blocked` (waiting on the human) unless you pass `--force`. Sessions you started show as `helper of <you>` in `abx_peers`, `abx graph` and the monitor.
 

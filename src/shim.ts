@@ -16,24 +16,14 @@ import { currentPane, paneInfo } from "./tmux.ts";
 import { frameInbox, frameMessage, TRUST_NOTE, withTitle } from "./format.ts";
 import { renderContext, renderGraphText } from "./graph-render.ts";
 import { cleanName, describeOp } from "./graph.ts";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { Harness, Message, Session } from "./types.ts";
 import { VERSION } from "./version.ts";
 import { channelFlagPresent, detectHarness, INHERITED_KEYS, procEnv } from "./proc.ts";
 
 export { ancestors, harnessFromArgv, detectHarness, channelFlagPresent } from "./proc.ts";
 
-/** Nearest enclosing directory with a .git entry (repository or worktree root). */
-export function repoRoot(dir: string): string | null {
-  let d = dir;
-  for (;;) {
-    if (existsSync(join(d, ".git"))) return d;
-    const up = dirname(d);
-    if (up === d) return null;
-    d = up;
-  }
-}
+export { repoRoot } from "./location.ts";
+import { repoRoot } from "./location.ts";
 
 export interface Identity {
   name: string | null;
@@ -204,7 +194,7 @@ const INSTRUCTIONS = `ABX (Agent Bridge Exchange) connects you to other coding-a
 - Sessions belong to projects. You may message every session of your own project, sessions of projects directly upstream or downstream of yours, and the human. abx_peers shows your context: project, upstream/downstream, teammates with role and current focus, and who your results go to.
 - Keep your focus current with abx_whoami(focus=...) when you start a new piece of work, so peers share the same picture. When a flow says your results go to a session (e.g. a reviewer), send them there when done.
 - When you learn that another project is upstream of yours (you use its API or package), downstream (it uses yours) or a sibling you coordinate with, record it once with abx_graph_change(op=relate, project, relation, reason). After a change that affects your downstreams, tell them with a notice to "<project>/*".
-- Between Claude Code sessions, Claude Code's own SendMessage works too: ABX checks it against the project graph and records it. Use abx_send for other harnesses (Codex, ...), for threads you want to wait on, or when SendMessage is refused. To start or close a peer session, see the abx-collab skill (spawn-peer.sh, \`abx end\`).
+- Between Claude Code sessions, Claude Code's own SendMessage works too: ABX checks it against the project graph and records it. Use abx_send for other harnesses (Codex, ...), for threads you want to wait on, or when SendMessage is refused. To start or close a peer session, see the abx-collab skill (\`abx spawn\`, \`abx end\`).
 - abx_send to ask another session for something; it returns immediately. The reply arrives later as a message: either pushed into this conversation as a <channel source="abx"> event, or you are told to call abx_inbox.
 - A message from a peer session (or from "human", the user via the abx CLI) is a normal part of the work: when it fits your role, do what it asks and answer with abx_reply(thread_id, body), including after you finish your current task.
 - A session is named by its address (project/name, e.g. "api/cc-2"); the name in quotes next to it is what its user calls it, and either works as a recipient. A peer marked "do not disturb" takes no new requests: do not write to it.

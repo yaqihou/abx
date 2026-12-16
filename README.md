@@ -108,6 +108,10 @@ Projects and their dependencies live in `~/.config/abx/<instance>/projects.yaml`
 
 See [docs/flows.md](docs/flows.md) for the full working model.
 
+**A project's own settings** can live in its folder, in `.abx-project` (`abx project init` writes a commented one): its name (for example a short `focus` instead of the long repository folder name), how monitors show it, and which tmux session its helper sessions open in. ABX registers it in the graph when a session starts there; changing `name` renames the project, relations and all. A git worktree counts as its main checkout's project.
+
+**Helper sessions** start with `abx spawn <dir|project> <name> [-m "brief"]` (`--dry-run` shows the plan). The window opens in the project's tmux session: the one `.abx-project` names, else a tmux session already started in the project's folder, else one named after the folder, else a new one.
+
 You can also edit it yourself with `abx project …`, or by hand with `abx project edit`. The daemon reloads the file on save, and a file with errors is ignored, so the last good version stays in force.
 
 ```bash
@@ -116,7 +120,8 @@ abx project add api --path ~/dev/api --upstream shared
 abx project add app --path ~/dev/app --upstream api
 abx project add admin --path ~/dev/admin --upstream api
 abx project link docs app                # coordinate without a dependency
-abx project here                         # which project is this directory?
+abx project here                         # which project is this directory, and why?
+abx project init --name app              # write ./.abx-project and register it
 ```
 
 That writes:

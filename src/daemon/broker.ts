@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { Store } from "../db.ts";
 import { resolve as resolvePath } from "node:path";
+import { PROJECT_FILE, sameDir, type ProjectFile } from "../location.ts";
 import {
   applyProjectOp,
   judgeAgentRelation,
@@ -418,14 +419,18 @@ export class Broker {
     return { project, pattern, members, flows };
   }
 
-  /** Project of a registering session: explicit, declared path, repo name, folder name. */
+  /** Project of a registering session: explicit, `.abx-project` or declared path, repo name, folder name. */
   resolveProject(inp: { project?: string | null; root?: string | null; cwd?: string | null }): string {
     if (inp.project) sanitizeName(inp.project, "project");
     const g = this.graph();
     const d = deriveProject(g, inp);
-    if (d.how !== "repository folder" || !inp.root) return d.project;
+    if (d.file) {
+      this.syncProjectFile(g, d.file);
+      return d.project;
+    }
+    if (d.how !== "repository folder" || !d.root) return d.project;
     // same folder name, different repository: keep them apart
-    const root = resolvePath(inp.root);
+    const root = resolvePath(d.root);
     let name = d.project;
     for (let i = 2; g.projects[name]?.path && g.projects[name]!.path !== root; i++) name = `${d.project}-${i}`;
     if (g.auto_declare && !g.projects[name]?.path) {
@@ -436,6 +441,54 @@ export class Broker {
       }
     }
     return name;
+  }
+
+  /**
+   * Bring the graph in line with a project's own `.abx-project`: the project
+   * exists under that name with that folder (a project already declared at
+   * the folder under another name is renamed, relations and all), and the
+   * display fields the file sets are the graph's. The file is the user's
+   * explicit word, so this does not wait for auto_declare.
+   */
+  syncProjectFile(g: Graph, pf: ProjectFile): string[] {
+    const changes: string[] = [];
+    const name = pf.name;
+    if (!name) return changes;
+    for (const e of pf.errors) this.log(`${pf.file}: ${e}`);
+    const why = `from ${pf.file}`;
+    const apply = (op: ProjectOp) => {
+      try {
+        if (this.applyProject("abxd", op, why).changed) changes.push(describeOp(op));
+      } catch (e: any) {
+        this.log(`${pf.file}: could not ${describeOp(op)}: ${e?.message ?? e}`);
+      }
+    };
+    let cur = g.projects[name];
+    if (!cur) {
+      const old = Object.values(g.projects).find((p) => p.path && sameDir(p.path, pf.dir));
+      if (old && !projectNames(g).includes(name)) apply({ op: "rename", project: old.name, to: name });
+      else apply({ op: "add", project: name, path: pf.dir });
+      cur = this.graph().projects[name];
+    } else if (!cur.path) apply({ op: "add", project: name, path: pf.dir });
+    else if (!sameDir(cur.path, pf.dir)) {
+      this.log(`${pf.file}: project ${name} is declared at ${cur.path}; ${pf.dir} joins it by name`);
+    }
+    const style: ProjectOp = { op: "style", project: name };
+    if (pf.label !== undefined && cur?.label !== pf.label) style.label = pf.label;
+    if (pf.hue !== undefined && cur?.hue !== pf.hue) style.hue = pf.hue;
+    if (style.label !== undefined || style.hue !== undefined) apply(style);
+    if (pf.desk !== undefined && !!cur?.desk !== pf.desk) apply({ op: "desk", project: name, on: pf.desk });
+    return changes;
+  }
+
+  /** Apply the `.abx-project` that governs `dir` now (abx project init), without waiting for a session. */
+  syncFolder(dir: string): { project: string; changes: string[] } {
+    if (!dir) throw new AbxError("bad_request", "dir is required");
+    const g = this.graph();
+    const d = deriveProject(g, { cwd: dir });
+    if (!d.file) throw new AbxError("bad_request", `no ${PROJECT_FILE} with a name governs ${dir}`);
+    for (const e of d.file.errors) throw new AbxError("bad_change", `${d.file.file}: ${e}`);
+    return { project: d.project, changes: this.syncProjectFile(g, d.file) };
   }
 
   // ---------------- sessions ----------------
@@ -1046,7 +1099,7 @@ export class Broker {
   private dndRefusal(addr: string, note: string | null): string {
     return (
       `${this.who(addr)} is marked "do not disturb" by its user${note ? ` (${note})` : ""}: it takes no new requests or notices from other sessions. Do not retry. ` +
-      `For work in ${splitAddr(addr).project}, start a helper session there (abx-collab skill: spawn-peer.sh), pick another session (abx_peers), or ask the human.`
+      `For work in ${splitAddr(addr).project}, start a helper session there (abx spawn <project> <name>, see the abx-collab skill), pick another session (abx_peers), or ask the human.`
     );
   }
 
@@ -1141,7 +1194,7 @@ export class Broker {
     if (actor !== HUMAN && !(owner && (actor === owner || actor === addr))) {
       throw new AbxError(
         "forbidden",
-        owner ? `${addr} is a helper of ${owner}; only it, the helper itself or the human ends it` : `${addr} is not a helper started with spawn-peer.sh; only the human ends it`,
+        owner ? `${addr} is a helper of ${owner}; only it, the helper itself or the human ends it` : `${addr} is not a helper started with abx spawn; only the human ends it`,
         403,
       );
     }

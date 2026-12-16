@@ -128,7 +128,7 @@ describe("project identity", () => {
   test("derivation order", () => {
     expect(deriveProject(g, { project: "Explicit Name", cwd: "/srv/admin" }).project).toBe("Explicit-Name");
     expect(deriveProject(g, { cwd: "/srv/admin/src" })).toEqual({ project: "admin", how: "declared path" });
-    expect(deriveProject(g, { root: "/x/my repo", cwd: "/x/my repo/src" })).toEqual({ project: "my-repo", how: "repository folder" });
+    expect(deriveProject(g, { root: "/x/my repo", cwd: "/x/my repo/src" })).toEqual({ project: "my-repo", how: "repository folder", root: "/x/my repo" });
     expect(deriveProject(g, { cwd: "/tmp/scratch" }).project).toBe("scratch");
     expect(deriveProject(g, {}).project).toBe("default");
   });

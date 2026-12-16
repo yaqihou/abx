@@ -144,9 +144,26 @@ The same binary or package serves people and agents. Every command supports `--j
 **How the project is chosen**, first match wins:
 
 1. `$ABX_PROJECT`;
-2. the declared project (§9.1) whose `path` contains the session's working directory, longest path first, so a monorepo can declare sub-projects;
+2. the nearer of two: the project's own `.abx-project` (the nearest one in the working directory or above it; see below), and the declared project (§9.1) whose `path` contains the working directory, longest path first, so a monorepo can declare sub-projects. The deeper folder wins; on a tie, the file;
 3. the name of the repository root (the nearest folder with `.git`), which the shim finds;
 4. the name of the working folder.
+
+**Worktrees.** A linked git worktree (its `.git` is a file pointing into `<repo>/.git/worktrees/`) counts as its main checkout everywhere a project is worked out (`src/location.ts`, `locate`): declared paths are matched against the same place inside the main checkout, the repository name is the main checkout's, and its `.abx-project` is the main checkout's (the worktree's own copy only when the main checkout has none, so a branch cannot rename the project). Only the session's working directory stays the worktree. So a worktree far from its repository (`~/.local/share/claude-worktrees/<repo>/<branch>`) joins the repository's project.
+
+**`.abx-project`** is a small YAML file a project keeps in its own folder, so a new project needs no trip to the central configuration. It governs its folder and everything below it. Every field is optional:
+
+```yaml
+name: focus                 # the project's name (identity in addresses and the graph)
+label: FOCUS                # display name in monitors (max 40)
+hue: 210                    # display colour, 0-359
+desk: false                 # a desk (§9.1)
+spawn:
+  tmux_session: FOCUS       # tmux session for helper windows (abx spawn, §12.1)
+  harness: claude           # claude or codex
+  args: "--model sonnet"    # extra harness arguments
+```
+
+When a session registers under a file's name, the broker brings the graph in line (`Broker.syncProjectFile`), without waiting for `auto_declare`, since the file is the user's own word: the project is declared with the file's folder as its path; a project already declared at that folder under another name is **renamed** (the `rename` graph op: the entry, every upstream list and every link that names it; comments stay); and `label`, `hue` and `desk`, when set in the file, become the graph's. Fields the file leaves out are managed in the graph as before; a field the file sets wins over an edit in the graph at the next session start. Relations stay in the graph only: agents keep them. Sessions already running keep their old project until they restart, and team state (roles, flows) and history stay under the old name. `abx project init [<dir>]` writes the file from a commented template (defaults: the folder's current project name, label and hue; `--name`, `--label`, `--hue`, `--session`, `--dry-run`, `--force`), into the repository root (a worktree's main checkout) unless a folder is given, and applies it at once (`POST /project/sync`; `abx project sync [<dir>]` does that after a hand edit). `abx project here` says which rule chose the project, and names the file.
 
 A session keeps its project when it re-registers (daemon restart, rename).
 
@@ -290,7 +307,7 @@ links:
 - **`human` is always reachable**, in both directions. **A session can't message itself.**
 - **Desks.** `desk: true` marks a project where the human works across projects (a workbench folder that starts helpers in other projects). A desk and every other project may message each other, both ways, with no dependency or link; `decide` gives the relation `desk`, after the real relations (a dependency or link between the two still wins). It is an attribute, not a role or a special name: any project can be one, and there can be several. Agents need no link to a desk (`relate … link` answers "exists"), and the native `SendMessage` guard records no link for it. Layer 2 is unchanged: inside the desk project its sessions work as in any other. Monitors draw desks apart from the layers, with a line per project a desk exchanged messages with (9.5). `abx project desk <name> [--off]`; `abx_peers` says "This project is a desk" or names the desks that may write to you.
 - A project named as an upstream need not be declared; it is matched by name. Dependency cycles and unknown upstreams are warnings, not errors.
-- **`label`** (up to 40 characters) and **`hue`** (0–359) on a project say how the monitor shows it: a display name and a colour. They change nothing else: the name (from the folder) stays the identity in addresses, policy and the file. Worktrees of one repository already resolve to the same project; showing them apart is an open question (section 16).
+- **`label`** (up to 40 characters) and **`hue`** (0–359) on a project say how the monitor shows it: a display name and a colour. They change nothing else: the name (from the folder, or `name` in `.abx-project`) stays the identity in addresses, policy and the file. Worktrees of one repository resolve to the same project (§5); showing them apart is an open question (section 16). `abx project rename <name> <new>` renames a project in the graph, relations and all; a changed `name` in `.abx-project` does the same at the next session start.
 - v0.2 had a single layer: "missions" (hand-labelled session groups) plus per-session edges. It could not say which project is upstream of which, and its edges were a second, competing way to express both layers. v0.3 replaced it with the two layers.
 
 **Who keeps it.** You should not have to. Agents and the broker do:
@@ -458,6 +475,9 @@ abx graph [--project P] [--matrix|--dot|--mermaid|--json] | explain <from> <to>
 abx project [ls] | here | add <name> [--path P] [--upstream a,b] | rm <name>
 abx project depend|undepend <project> <upstream> | link|unlink <a> <b> | edit | check | path
 abx project style <name> [--label TEXT | --no-label] [--hue 0-359 | --no-hue]
+abx project init [<dir>] [--name N] [--label L] [--hue H] [--session S] [--force] [--dry-run]
+abx project rename <name> <new>                   abx project sync [<dir>]
+abx spawn <dir|project> <name> [--harness claude|codex] [--brief FILE | -m TEXT] [--session S] [--project P] [--args "..."] [--dry-run]
 abx web [--port N] [--read-only] [--no-daemon] [--remote-edit]   # port also from $PORT, host names from CC_HOSTS
 abx daemon status [--json | --central-command]
 abx project proposals | approve <id> | reject <id>
@@ -482,7 +502,7 @@ All edits are idempotent, back up each file once (`*.abx-backup`), support `--dr
 - `claude mcp add abx -s user -e ABX_HARNESS=claude-code -- <abx> shim` (the name must come before `-e`, which takes a list). User scope matters: channels need the server in `~/.claude.json` or `.mcp.json`.
 - Hooks for `SessionStart`, `UserPromptSubmit`, `Stop`, `Notification`, `PreToolUse[SendMessage]` and `PostToolUse[SendMessage]` → `abx hook <event>` (§12). `--native` is accepted and ignored (the guard is now always installed).
 - The slash command `/abx-dnd` (`<claude config>/commands/abx-dnd.md`): it runs `abx dnd $ARGUMENTS` before the turn, so the mark does not depend on the model. Only the user can start it. A file of that name that ABX did not write is left alone.
-- Push: start the session with `claude --dangerously-load-development-channels server:abx` and confirm the one-time dialog. `skills/abx-collab/spawn-peer.sh` does both.
+- Push: start the session with `claude --dangerously-load-development-channels server:abx` and confirm the one-time dialog. `abx spawn` (and `skills/abx-collab/spawn-peer.sh`, which calls it) does both.
 
 **Codex**
 
@@ -511,7 +531,7 @@ Claude Code's built-in cross-session messaging (`SendMessage` / list agents) is 
 
 ABX gives the mechanism for short-lived peer sessions; when to use them is the user's workflow, kept in their own agent instructions (e.g. a global `CLAUDE.md`), not in ABX's skill or MCP instructions.
 
-- `spawn-peer.sh - <dir> <name>` opens the session in the tmux session named after the project folder (with `.` and `:` turned into `_`, as tmux does; targets match the name exactly) and sets the pane options `@abx_owner` (the caller's ABX address) and `@abx_owner_pane` (the helper's pane id). tmux user options are inherited by every pane of a window, so the poller trusts the owner only on the pane whose id matches `@abx_owner_pane`: a pane split off a helper's window later (e.g. by the human) is not a helper and cannot be ended as one. A session with no `ABX_NAME` is still named after its tmux window, with a `-2` suffix when that name is live.
+- `abx spawn <dir|project> <name>` (`src/spawn.ts`; `spawn-peer.sh` is a thin wrapper kept for the skill) opens the session in a new window of the **project's tmux session**, first match wins: `--session` (or `$ABX_SPAWN_SESSION`); `spawn.tmux_session` in the project's `.abx-project`; a tmux session whose start folder (`session_path`, symlinks resolved) is the project's folder (its `.abx-project` folder, its declared path, its repository root; a worktree counts as its main checkout), preferring the one named after the folder, then the one with most windows; a session named after the folder; else a new session of that name, started in the project's folder. tmux spells `.` and `:` in a session name as `_`; targets match the name exactly (`=name:`). This follows the common habit of one tmux session per project folder without configuration, and users with another habit say so in `.abx-project`. The window works in the target folder (a worktree stays the worktree). `--dry-run` prints the plan (folder, project and rule, tmux session and rule, command, owner) without starting anything; `--json` everywhere. Harness and extra arguments come from `--harness`/`--args`, then `.abx-project`, then `claude`. It sets `ABX_NAME` (and `ABX_PROJECT` with `--project`), confirms the ABX development-channel prompt, stops with exit code 3 at a folder-trust prompt, and sends the brief (`--brief FILE` or `-m TEXT`, one line) as the first prompt. It sets the pane options `@abx_owner` (the caller's ABX address) and `@abx_owner_pane` (the helper's pane id). tmux user options are inherited by every pane of a window, so the poller trusts the owner only on the pane whose id matches `@abx_owner_pane`: a pane split off a helper's window later (e.g. by the human) is not a helper and cannot be ended as one. A session with no `ABX_NAME` is still named after its tmux window, with a `-2` suffix when that name is live.
 - The poller reads both options with the title; views show `helper of <owner>` (`abx graph`, `abx_peers`, the monitor draws a dotted line owner → helper).
 - `abx end <addr> [--force]` (`POST /end`, `Broker.endSession`) kills the session's pane and marks it gone. Allowed for the human, the owner, and the session itself; nobody else. A session that is `working` or `blocked` (waiting on the human) is refused without `--force`.
 
@@ -548,7 +568,7 @@ Before M1, read peerbus's `docs/wire-protocol.md` and its `cc` adapter. We might
 
 ## 16. Open questions and risks
 
-- **Worktrees and display.** A project is identified by its folder name (the main repository for a worktree). `label` and `hue` hang on that name. If two worktrees of one project should ever be shown apart, or two folders with the same name tell apart, identity needs a second key (path), and the display settings would move with it.
+- **Worktrees and display.** A project is identified by its name (the main repository's folder name, or `name` in `.abx-project`; a worktree counts as its main checkout). `label` and `hue` hang on that name. If two worktrees of one project should ever be shown apart, or two folders with the same name tell apart, identity needs a second key (path), and the display settings would move with it.
 - **Deeper project graphs.** Layers are derived (longest path), so a long edge that skips layers and a crowded layer are the weak spots, not the number of layers. Options when they bite: fold a group of projects into one block, filter the graph to the neighbourhood of a selected project, order lanes by crossing count. None is built yet.
 1. **Channels are a research preview.** Custom channels need `--dangerously-load-development-channels` plus a dialog, work only in interactive sessions, and are subject to org policy. The fallbacks (`Stop` hook, tmux nudge) are tested.
 2. ~~Does a channel event wake an idle session?~~ **Yes** (M0).

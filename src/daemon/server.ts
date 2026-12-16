@@ -293,6 +293,10 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
             return json(broker.projectChange(actor, projectOp(body.change)));
           }
 
+          case "POST /project/sync":
+            // a folder's .abx-project into the graph (abx project init)
+            return json(broker.syncFolder(String(body.dir ?? "")));
+
           case "POST /project/propose": {
             const id = broker.propose(String(body.from), projectOp(body.change), body.reason ?? null);
             return json({ proposal: id, note: "sent to the human for approval" });

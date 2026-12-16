@@ -75,7 +75,7 @@ Channel push only works in an interactive Claude Code session, so this part can'
 | 6 | human → busy Codex, during `sleep 20` | held while the screen shows `working`; Codex `notify` reports idle; nudge 1 s later | ✅ CODEX-OK, without interrupting the turn |
 | 7 | daemon restart with sessions attached | shims re-register under the same names | ✅ |
 | 8 | graph denial (`cc-c → cx-b` with edges listed) | rejected at send time with the rule | ✅ |
-| 9 | `skills/abx-collab/spawn-peer.sh` (Claude Code, Haiku) | confirms the dev-channel prompt, sends the brief, session registers with push | ✅ `e2e/peer-1`, push on |
+| 9 | `skills/abx-collab/spawn-peer.sh` → `abx spawn` (Claude Code, Haiku) | confirms the dev-channel prompt, sends the brief, session registers with push | ✅ `e2e/peer-1`, push on |
 | 10 | tmux server killed, daemon restarted | dead agent PID or missing pane means `gone`, even when pane IDs are reused | ✅ (after a fix, see below) |
 
 ### Findings that changed the implementation

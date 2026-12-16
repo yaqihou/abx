@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, resolve, sep } from "node:path";
 import YAML from "yaml";
 import { HUMAN } from "./types.ts";
+import { locate, PROJECT_FILE, type ProjectFile } from "./location.ts";
 
 /**
  * Layer 1 of the ABX graph: the project dependency graph (stable, YAML).
@@ -404,17 +405,31 @@ export function cleanName(s: string | undefined | null): string | null {
 }
 
 /**
- * Project of a session: explicit name, else the declared project whose path
- * holds its directory, else the repository's folder name, else the folder name.
+ * Project of a session, first match wins:
+ * explicit name (ABX_PROJECT); else the nearest of the folder's `.abx-project`
+ * and the declared project whose path holds it (the deeper folder wins, the
+ * file on a tie); else the repository's folder name; else the folder name.
+ * A linked git worktree counts as its main checkout.
  */
-export function deriveProject(g: Graph, inp: { project?: string | null; root?: string | null; cwd?: string | null }): { project: string; how: string } {
+export function deriveProject(
+  g: Graph,
+  inp: { project?: string | null; root?: string | null; cwd?: string | null },
+): { project: string; how: string; file?: ProjectFile; root?: string } {
   const explicit = cleanName(inp.project);
   if (explicit) return { project: explicit, how: "ABX_PROJECT" };
-  const declared = projectForPath(g, inp.cwd) ?? projectForPath(g, inp.root);
+  const at = inp.cwd ?? inp.root;
+  const loc = at ? locate(at) : null;
+  const root = loc?.root ?? inp.root ?? null;
+  const declared =
+    projectForPath(g, inp.cwd) ?? (loc ? projectForPath(g, loc.mainDir) : null) ?? projectForPath(g, inp.root) ?? (root ? projectForPath(g, root) : null);
+  const file = loc?.file?.name ? loc.file : null;
+  if (file && (!declared || (g.projects[declared]?.path?.length ?? 0) <= file.dir.length)) {
+    return { project: file.name!, how: PROJECT_FILE, file, ...(root ? { root } : {}) };
+  }
   if (declared) return { project: declared, how: "declared path" };
-  if (inp.root) {
-    const n = cleanName(basename(inp.root));
-    if (n) return { project: n, how: "repository folder" };
+  if (root) {
+    const n = cleanName(basename(root));
+    if (n) return { project: n, how: "repository folder", root };
   }
   const n = inp.cwd ? cleanName(basename(inp.cwd)) : null;
   return n ? { project: n, how: "working folder" } : { project: "default", how: "fallback" };
@@ -493,7 +508,9 @@ export type ProjectOp =
   /** How monitors show a project. A field left out stays as it is; null clears it. */
   | { op: "style"; project: string; label?: string | null; hue?: number | null }
   /** Make a project a desk (it talks with every project), or an ordinary project again. */
-  | { op: "desk"; project: string; on: boolean };
+  | { op: "desk"; project: string; on: boolean }
+  /** Give a project a new name: its entry, and every upstream list and link that names it. */
+  | { op: "rename"; project: string; to: string };
 
 export function describeOp(c: ProjectOp): string {
   switch (c.op) {
@@ -518,6 +535,8 @@ export function describeOp(c: ProjectOp): string {
     }
     case "desk":
       return c.on ? `make ${c.project} a desk (it talks with every project)` : `${c.project} is no longer a desk`;
+    case "rename":
+      return `rename project ${c.project} to ${c.to}`;
   }
 }
 
@@ -557,8 +576,10 @@ export function parseProjectOp(x: any): ProjectOp {
     }
     case "desk":
       return { op: "desk", project: s(x.project, "project"), on: x.on !== false };
+    case "rename":
+      return { op: "rename", project: s(x.project, "project"), to: s(x.to, "to") };
     default:
-      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style, desk)`);
+      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style, desk, rename)`);
   }
 }
 
@@ -716,7 +737,46 @@ export function applyProjectOp(file: string, c: ProjectOp): boolean {
       saveDoc(file, doc);
       return true;
     }
+    case "rename": {
+      checkName(c.project);
+      checkName(c.to);
+      if (c.project === c.to) return false;
+      if (!projectNames(g).includes(c.project)) throw new Error(`no project "${c.project}" in the graph`);
+      if (projectNames(g).includes(c.to)) throw new Error(`a project "${c.to}" already exists; pick another name or remove it first`);
+      const projects = doc.get("projects", true) as any;
+      if (YAML.isMap(projects)) {
+        for (const it of (projects as YAML.YAMLMap).items) {
+          const key = it.key as any;
+          if (YAML.isScalar(key) ? String(key.value) === c.project : String(key) === c.project) {
+            it.key = YAML.isScalar(key) ? Object.assign(key, { value: c.to }) : doc.createNode(c.to);
+          }
+          if (YAML.isMap(it.value)) renameInSeq(it.value as YAML.YAMLMap, "upstream", c.project, c.to);
+        }
+      }
+      const links = doc.get("links", true) as any;
+      if (YAML.isSeq(links)) {
+        for (const it of (links as YAML.YAMLSeq).items as any[]) {
+          const m = YAML.isScalar(it) ? LINK_RE.exec(String(it.value)) : null;
+          if (!m || (m[2] !== c.project && m[5] !== c.project)) continue;
+          const a = m[2] === c.project ? c.to : m[2]!;
+          const b = m[5] === c.project ? c.to : m[5]!;
+          (it as YAML.Scalar).value = `${a} <-> ${b}`;
+        }
+      }
+      saveDoc(file, doc);
+      return true;
+    }
   }
+}
+
+function renameInSeq(map: YAML.YAMLMap, key: string, from: string, to: string): void {
+  const seq = map.get(key, true) as any;
+  if (YAML.isScalar(seq)) {
+    if (String((seq as YAML.Scalar).value) === from) (seq as YAML.Scalar).value = to;
+    return;
+  }
+  if (!YAML.isSeq(seq)) return;
+  for (const it of (seq as YAML.YAMLSeq).items as any[]) if (YAML.isScalar(it) && String(it.value) === from) (it as YAML.Scalar).value = to;
 }
 
 function addToSeq(doc: YAML.Document, map: YAML.YAMLMap, key: string, value: string): void {

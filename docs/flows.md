@@ -59,7 +59,7 @@ You answer proposals with `abx project approve|reject <id>`. They also appear in
   abx_send(to="app/*", kind=notify, subject="/v2 deploys at 15:00; created_at added")
   ```
   Notices can't be replied to, so they don't start acknowledgement loops.
-- **No live session in the other project.** The broadcast fails and tells the sender to ask you. You can start a session there (`skills/abx-collab/spawn-peer.sh`), and its project joins automatically.
+- **No live session in the other project.** The broadcast fails and tells the sender to ask you. You can start a session there (`abx spawn <project> <name>`, or the skill's `spawn-peer.sh`), and its project joins automatically.
 
 ## 5. Results and the end of a task
 

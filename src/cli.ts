@@ -74,10 +74,19 @@ Sessions & messages
   dnd [on|off] [<addr>] [-m WHY]     do not disturb: other sessions cannot start a thread with it
                                      (in an agent's pane: that session, as /abx-dnd does; else name one)
   forget <addr>                      drop a session record
+  spawn <dir|project> <name> [--harness claude|codex] [--brief FILE | -m TEXT]
+        [--session S] [--project P] [--args "..."] [--dry-run]
+                                     start a helper session in tmux (you become its owner); the
+                                     window goes to the project's tmux session (see project init)
 
 Graph, layer 1: projects (stable; who may talk across projects)
   project [ls]                       projects, dependencies and live sessions
-  project here                       which project this directory belongs to
+  project here                       which project this directory belongs to, and why
+  project init [<dir>] [--name N] [--label L] [--hue H] [--session S] [--force] [--dry-run]
+                                     write the folder's .abx-project (name, display, helper
+                                     tmux session) and register it in the graph
+  project sync [<dir>]               apply the folder's .abx-project to the graph now
+  project rename <name> <new>        rename a project in the graph (relations follow)
   project add <name> [--path P] [--upstream a,b]
   project depend <project> <upstream>    <project> depends on <upstream>
   project undepend <project> <upstream>
@@ -342,6 +351,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    case "spawn":
+      return spawnCmd(rest, a);
+
     case "graph":
       return graphCmd(rest, a);
 
@@ -587,12 +599,33 @@ async function projectCmd(rest: string[], a: Args): Promise<number> {
       return 0;
     }
     case "here": {
-      const { repoRoot } = await import("./shim.ts");
-      const cwd = process.cwd();
-      const r = deriveProject(loadGraph(p.graph), { project: process.env.ABX_PROJECT, root: repoRoot(cwd), cwd });
-      out(json, r, () => `${r.project}  (${r.how})`);
+      const cwd = typeof a.flags.dir === "string" ? a.flags.dir : rest[1] ?? process.cwd();
+      const { locate } = await import("./location.ts");
+      const loc = locate(cwd);
+      const r = deriveProject(loadGraph(p.graph), { project: process.env.ABX_PROJECT, cwd: loc.dir });
+      const data = { project: r.project, how: r.how, file: r.file?.file ?? null, root: loc.root, worktree: loc.worktree, errors: r.file?.errors ?? [], warnings: loc.file?.warnings ?? [] };
+      out(json, data, () =>
+        [
+          `${r.project}  (${r.how}${r.file ? `: ${r.file.file}` : ""})`,
+          ...(loc.worktree ? [`worktree of ${loc.root}`] : []),
+          ...data.errors.map((e) => `error: ${e}`),
+          ...data.warnings.map((w) => `warning: ${w}`),
+        ].join("\n"),
+      );
       return 0;
     }
+    case "init":
+      return projectInit(rest.slice(1), a);
+    case "sync": {
+      const { resolve } = await import("node:path");
+      await client(p);
+      const r = await api<{ project: string; changes: string[] }>(p, "/project/sync", { dir: resolve(rest[1] ?? process.cwd()) });
+      out(json, r, () => [`${r.project}:`, ...(r.changes.length ? r.changes.map((c) => `  ${c}`) : ["  graph already up to date"])].join("\n"));
+      return 0;
+    }
+    case "rename":
+      if (!rest[1] || !rest[2]) throw new Error("usage: abx project rename <name> <new-name>");
+      return edit({ op: "rename", project: rest[1], to: rest[2] });
     case "add": {
       const name = rest[1];
       if (!name) throw new Error("usage: abx project add <name> [--path P] [--upstream a,b]");
@@ -679,6 +712,90 @@ async function projectCmd(rest: string[], a: Args): Promise<number> {
     default:
       throw new Error(`unknown project command "${sub}"`);
   }
+}
+
+/** `abx project init`: write a folder's .abx-project and register the project. */
+async function projectInit(rest: string[], a: Args): Promise<number> {
+  const p = paths();
+  const json = !!a.flags.json;
+  const { locate, PROJECT_FILE, PROJECT_FILE_TEMPLATE, parseProjectFile } = await import("./location.ts");
+  const { resolve, join } = await import("node:path");
+  const { existsSync, writeFileSync } = await import("node:fs");
+  const target = rest[0] ?? (typeof a.flags.dir === "string" ? a.flags.dir : process.cwd());
+  const loc = locate(target);
+  // a worktree writes into its main checkout: the project lives there
+  const dir = typeof a.flags.dir === "string" || rest[0] ? resolve(target) : loc.root ?? loc.dir;
+  const file = join(dir, PROJECT_FILE);
+  if (existsSync(file) && !a.flags.force && !a.flags["dry-run"]) throw new Error(`${file} exists (--force to overwrite)`);
+  const g = loadGraph(p.graph);
+  const now = deriveProject(g, { cwd: dir });
+  const name = typeof a.flags.name === "string" ? a.flags.name : now.project;
+  const hue = typeof a.flags.hue === "string" ? Number(a.flags.hue) : g.projects[now.project]?.hue ?? null;
+  const label = typeof a.flags.label === "string" ? a.flags.label : g.projects[now.project]?.label ?? null;
+  const session = typeof a.flags.session === "string" ? a.flags.session : null;
+  const text = PROJECT_FILE_TEMPLATE({ name, label, hue, session });
+  const pf = parseProjectFile(text, file, dir);
+  if (pf.errors.length) throw new Error(pf.errors.join("; "));
+  if (a.flags["dry-run"]) {
+    out(json, { file, text, project: name, was: now.project }, () => `# ${file}\n${text}`);
+    return 0;
+  }
+  writeFileSync(file, text);
+  // register now rather than at the next session start
+  await client(p);
+  const r = await api<{ project: string; changes: string[] }>(p, "/project/sync", { dir });
+  out(json, { file, project: r.project, was: now.project, changes: r.changes }, () =>
+    [
+      `wrote ${file}`,
+      ...(r.changes.length ? r.changes.map((c) => `graph: ${c}`) : ["graph: already up to date"]),
+      ...(r.project !== now.project && projectNames(g).includes(now.project) ? [`sessions running as ${now.project} keep that name until they restart`] : []),
+      `edit the file to change it; the next session started there applies it, or now: abx project sync`,
+    ].join("\n"),
+  );
+  return 0;
+}
+
+/** `abx spawn`: start a helper session in tmux. */
+async function spawnCmd(rest: string[], a: Args): Promise<number> {
+  const p = paths();
+  const json = !!a.flags.json;
+  const [target, name] = rest;
+  if (!target || !name) throw new Error('usage: abx spawn <dir|project> <name> [--harness claude|codex] [--brief FILE | -m TEXT] [--session S] [--project P] [--args "..."] [--dry-run]');
+  const { planSpawn, runSpawn, describePlan } = await import("./spawn.ts");
+  const str = (k: string) => (typeof a.flags[k] === "string" ? (a.flags[k] as string) : null);
+  let owner = str("owner") ?? process.env.ABX_SPAWN_OWNER ?? null;
+  if (!owner) {
+    try {
+      const { currentPane } = await import("./tmux.ts");
+      const ref = currentPane();
+      if (ref) {
+        await client(p);
+        owner = (await api<{ session: Session | null }>(p, "/whoami", { pane: ref.pane, tmux: ref.socket })).session?.addr ?? null;
+      }
+    } catch {
+      owner = null;
+    }
+  }
+  const harness = str("harness") ?? (rest[2] === "claude" || rest[2] === "codex" ? rest[2] : null);
+  const plan = planSpawn(loadGraph(p.graph), {
+    target,
+    name,
+    harness: harness as any,
+    session: str("session") ?? process.env.ABX_SPAWN_SESSION ?? null,
+    project: str("project") ?? process.env.ABX_SPAWN_PROJECT ?? null,
+    args: str("args") ?? process.env.ABX_SPAWN_ARGS ?? null,
+    owner,
+    tmux: str("tmux") ?? process.env.ABX_SPAWN_TMUX_SOCKET ?? null,
+  });
+  if (a.flags["dry-run"]) {
+    out(json, plan, () => describePlan(plan));
+    return 0;
+  }
+  const briefFile = str("brief");
+  const brief = str("message") ?? (briefFile ? readFileSync(briefFile, "utf8") : null);
+  const r = await runSpawn(plan, brief);
+  out(json, { ...r, plan }, () => r.notes.join("\n"));
+  return r.code;
 }
 
 function renderTeam(t: TeamState, v: ViewData, c: boolean): string {
