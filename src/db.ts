@@ -524,6 +524,11 @@ export class Store {
       .run(addr, project, name, role, focus, Date.now(), by);
   }
 
+  /** Open mail to one address now goes to another (the same session, moved); returns how many messages. */
+  retargetOpen(from: string, to: string): number {
+    return this.db.query(`UPDATE messages SET to_addr = ? WHERE to_addr = ? AND state IN ('queued','notified','read')`).run(to, from).changes;
+  }
+
   moveMember(from: string, to: string, project: string, name: string): void {
     // a renamed session stays "do not disturb"
     this.db.query(`UPDATE OR REPLACE dnd SET addr = ? WHERE addr = ?`).run(to, from);

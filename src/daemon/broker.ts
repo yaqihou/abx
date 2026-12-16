@@ -161,6 +161,8 @@ export class Broker {
   store: Store;
   private graphCache: { g: Graph; mtime: number } | null = null;
   private subscribers = new Map<string, Push>();
+  /** Ends a session's event stream: its shim reconnects and registers again (after a project rename). */
+  private closers = new Map<string, () => void>();
   private nudges = new Map<string, { at: number; count: number }>();
   private disconnectedAt = new Map<string, number>();
   /** Live pane facts, refreshed by pollStatus: the harness's session name and a helper's owner. */
@@ -227,7 +229,44 @@ export class Broker {
     this.graphCache = null;
     if (changed) this.store.audit("project_" + op.op, actor, { change: op, reason: reason ?? null });
     this.log(`project graph: ${describeOp(op)}${changed ? "" : " (no change)"}`);
+    if (changed && op.op === "rename") this.followRename(op.project);
     return { changed };
+  }
+
+  /**
+   * The project a name stands for now: itself while the graph or a live
+   * session uses it, else where renames took it (`abx project rename`, or a
+   * folder's `.abx-project` naming its project).
+   */
+  currentProject(name: string): string {
+    const g = this.graph();
+    if (g.projects[name]) return name;
+    const to = new Map<string, string>();
+    for (const r of this.store.auditSince(["project_rename"], 0)) {
+      const c = r.detail?.change;
+      if (c?.project && c?.to) to.set(String(c.project), String(c.to));
+    }
+    let cur = name;
+    for (let i = 0; i < 20 && to.has(cur) && !g.projects[cur]; i++) cur = to.get(cur)!;
+    return g.projects[cur] ? cur : name;
+  }
+
+  /**
+   * A project was renamed: its live sessions move to the new name. Each one's
+   * event stream is ended; the shim reconnects, registers again under the old
+   * name, and `resolveProject` takes it to the new one (`register` carries
+   * its inbox, team place and open threads along). Relations, policy and the
+   * monitor then see one project, not the renamed one plus its old sessions.
+   */
+  private followRename(old: string) {
+    for (const s of this.store.listSessions()) {
+      if (s.project !== old || s.status === "gone") continue;
+      const close = this.closers.get(s.addr);
+      if (close) {
+        this.log(`${s.addr}: project renamed, asking its shim to register again`);
+        try { close(); } catch { /* already closed */ }
+      }
+    }
   }
 
   /**
@@ -422,6 +461,8 @@ export class Broker {
   /** Project of a registering session: explicit, `.abx-project` or declared path, repo name, folder name. */
   resolveProject(inp: { project?: string | null; root?: string | null; cwd?: string | null }): string {
     if (inp.project) sanitizeName(inp.project, "project");
+    // a shim registering again keeps its first project; if that was renamed since, it is the new name
+    if (inp.project) inp = { ...inp, project: this.currentProject(inp.project) };
     const g = this.graph();
     const d = deriveProject(g, inp);
     if (d.file) {
@@ -546,7 +587,15 @@ export class Broker {
     });
     // "do not disturb" belongs to one run of an agent: a new one at the same address starts without it
     if (!prior || prior.status === "gone") this.store.setDnd(addr, false, null, "abxd");
-    if (inp.previous && inp.previous !== addr) this.store.moveMember(inp.previous, addr, project, name);
+    if (inp.previous && inp.previous !== addr) {
+      this.store.moveMember(inp.previous, addr, project, name);
+      // the same session under a new address (renamed, or its project renamed): its open mail follows,
+      // the old record is gone, and replies to what it sent find it
+      const moved = this.store.retargetOpen(inp.previous, addr);
+      const old = this.store.getSession(inp.previous);
+      if (old && old.status !== "gone") { this.store.setStatus(inp.previous, "gone", "moved"); this.store.setConnected(inp.previous, false); }
+      this.store.audit("session_moved", addr, { from: inp.previous, to: addr, messages: moved });
+    }
     const sh = inp.shim;
     if (sh && typeof sh === "object") {
       const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
@@ -562,8 +611,9 @@ export class Broker {
     return tmux.paneExists({ pane: s.pane, socket: s.tmux });
   }
 
-  attach(addr: string, push: Push): void {
+  attach(addr: string, push: Push, close?: () => void): void {
     this.subscribers.set(addr, push);
+    if (close) this.closers.set(addr, close); else this.closers.delete(addr);
     this.attachedAt.set(addr, Date.now());
     this.disconnectedAt.delete(addr);
     this.store.setConnected(addr, true);
@@ -577,6 +627,7 @@ export class Broker {
   detach(addr: string, push: Push): void {
     if (this.subscribers.get(addr) !== push) return;
     this.subscribers.delete(addr);
+    this.closers.delete(addr);
     this.attachedAt.delete(addr);
     this.store.setConnected(addr, false);
     this.disconnectedAt.set(addr, Date.now());
@@ -609,6 +660,18 @@ export class Broker {
    * "project/@role" or "human". Bare names prefer the sender's project,
    * then any unique live match.
    */
+  /** Where a session went when it moved to a new address (renamed, or its project renamed); the address itself otherwise. */
+  movedTo(addr: string): string {
+    if (addr === HUMAN) return addr;
+    const s = this.store.getSession(addr);
+    if (s && s.status !== "gone") return addr;
+    const next = new Map<string, string>();
+    for (const r of this.store.auditSince(["session_moved"], 0)) if (r.detail?.from && r.detail?.to) next.set(String(r.detail.from), String(r.detail.to));
+    let cur = addr;
+    for (let i = 0; i < 20 && next.has(cur); i++) cur = next.get(cur)!;
+    return cur;
+  }
+
   resolveTarget(target: string, from: string | null, allowUnknown = false): string {
     const t = target.trim();
     if (t === HUMAN) return t;
@@ -705,10 +768,11 @@ export class Broker {
     if (kind === "reply") {
       if (!parent) throw new AbxError("reply_needs_parent", "a reply needs reply_to (message id) or thread_id");
       if (parent.kind === "notify") throw new AbxError("no_reply_to_notice", "notices cannot be replied to (no acks of acks)");
-      if (parent.to_addr !== from && parent.from_addr !== from) {
+      const pFrom = this.movedTo(parent.from_addr), pTo = this.movedTo(parent.to_addr);
+      if (pTo !== from && pFrom !== from) {
         throw new AbxError("not_in_thread", `${from} is not part of thread ${parent.thread_id}`, 403);
       }
-      to = parent.from_addr === from ? parent.to_addr : parent.from_addr;
+      to = pFrom === from ? pTo : pFrom;
     } else {
       to = this.resolveTarget(inp.to, from);
     }

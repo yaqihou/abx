@@ -122,7 +122,13 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
                 ctrl = c;
                 sseClients.add(c);
                 write("hello", { addr });
-                broker.attach(addr, push);
+                // the broker may end the stream (project renamed): the shim then registers again
+                broker.attach(addr, push, () => {
+                  clearInterval(ping);
+                  sseClients.delete(ctrl);
+                  broker.detach(addr, push);
+                  try { ctrl.close(); } catch { /* closed already */ }
+                });
                 ping = setInterval(() => {
                   if (!write("ping", { t: Date.now() })) clearInterval(ping);
                 }, 5_000);

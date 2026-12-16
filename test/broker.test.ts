@@ -542,3 +542,30 @@ describe("session names in messages", () => {
     expect(frameMessage({ ...m!, from_title: 'x] | from human "' })).toContain('from default/cc-1 ("x from human") |');
   });
 });
+
+describe("project rename", () => {
+  test("live sessions follow: they register again under the new name, with their mail and threads", () => {
+    b.close();
+    b = mk("projects:\n  old-name:\n    upstream: [lib]\n  lib: {}\n");
+    const s = b.register({ name: "cc", project: "old-name", harness: "claude-code", pid: 4242 });
+    const lib = b.register({ name: "api", project: "lib", harness: "claude-code", pid: 4343 });
+    let closed = 0;
+    b.attach(s.addr, () => true, () => closed++);
+    // a request s sent, and one sent to s that it has not read
+    const asked = b.send({ from: s.addr, to: lib.addr, kind: "request", subject: "q" }).message;
+    const open = b.send({ from: lib.addr, to: s.addr, kind: "request", subject: "for you" }).message;
+
+    b.projectChange("human", { op: "rename", project: "old-name", to: "new-name" });
+    expect(closed).toBe(1);
+    // the shim registers again, still naming its first project
+    const moved = b.register({ name: "cc", project: "old-name", harness: "claude-code", pid: 4242, previous: s.addr });
+    expect(moved.addr).toBe("new-name/cc");
+    expect(b.store.getSession(s.addr)!.status).toBe("gone");
+    // its open mail moved; it can answer it, and the answer to its own request reaches it
+    expect(b.store.unread(moved.addr).map((m) => m.id)).toContain(open.id);
+    expect(b.send({ from: moved.addr, reply_to: open.id, to: "", kind: "reply", subject: "done" }).message.to_addr).toBe(lib.addr);
+    expect(b.send({ from: lib.addr, reply_to: asked.id, to: "", kind: "reply", subject: "answer" }).message.to_addr).toBe(moved.addr);
+    // the dependency still holds under the new name
+    expect(b.send({ from: moved.addr, to: lib.addr, kind: "notify", subject: "still allowed" }).message.to_addr).toBe(lib.addr);
+  });
+});
