@@ -70,7 +70,7 @@ abx spawn <target project dir | project name> <name> [--harness claude|codex] [-
 
 It doesn't accept folder-trust prompts (exit code 3; the brief is not sent): trust project folders once by hand. Then `abx_send` the request to the new name. Messaging across projects needs a recorded relation (see above).
 
-To close a session you started: `abx end <project>/<name>` (shell). Only its owner, the session itself, or the human may end it, and ABX refuses one that is `working` or `blocked` (waiting on the human) unless you pass `--force`. Sessions you started show as `helper of <you>` in `abx_peers`, `abx graph` and the monitor.
+To close a session you started: `abx end <project>/<name>` (shell). It works on helpers only: ABX refuses to close any session it did not start with `abx spawn`, whoever asks. Only its owner, the session itself, or the human may end a helper, and ABX refuses one that is `working` or `blocked` (waiting on the human) unless you pass `--force`. Sessions you started show as `helper of <you>` in `abx_peers`, `abx graph` and the monitor.
 
 A good brief says:
 
