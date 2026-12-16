@@ -112,7 +112,10 @@ describe("web monitor", () => {
       fetch(base + "/api/edit", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     const depend = { kind: "project", change: { op: "depend", project: "app", upstream: "api" } };
     expect((await edit(depend)).status).toBe(403);
-    expect((await edit(depend, { "x-abx-token": "nope" })).status).toBe(403);
+    const stale = await edit(depend, { "x-abx-token": "nope" });
+    expect(stale.status).toBe(403);
+    // JSON with a code: the page fetches the new token after a restart and says why otherwise
+    expect(((await stale.json()) as any).code).toBe("bad_token");
     expect((await edit(depend, { "x-abx-token": token, origin: "http://evil.example" })).status).toBe(403);
     expect((await edit(depend, { "x-abx-token": token, origin: "null" })).status).toBe(403);
     expect((await edit(depend, { "x-abx-token": token, origin: base })).status).toBe(200);

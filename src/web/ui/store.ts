@@ -116,9 +116,14 @@ async function getJson<T>(path: string): Promise<T> {
   return j as T;
 }
 
-export async function post(body: Edit | { kind: "raise"; addr: string }): Promise<{ ok: boolean; status: number; data: any }> {
+export async function post(body: Edit | { kind: "raise"; addr: string }, retried = false): Promise<{ ok: boolean; status: number; data: any }> {
   const r = await fetch("api/edit", { method: "POST", headers: { "content-type": "application/json", "x-abx-token": state.token }, body: JSON.stringify(body) });
-  const data = await r.json().catch(() => ({}));
+  const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  // abx web restarted between two polls (a new build): its token is new; fetch it and try once more
+  if (data?.code === "bad_token" && !retried) {
+    await loadToken();
+    if (state.token) return post(body, true);
+  }
   return { ok: r.ok && !data.error, status: r.status, data };
 }
 

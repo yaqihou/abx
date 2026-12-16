@@ -117,17 +117,18 @@ export async function startWeb(p: Paths, opts: WebOptions) {
       const json = (data: unknown, status = 200) =>
         new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
       if (req.method === "POST" && url.pathname === "/api/edit") {
-        if (!token) return new Response("read-only", { status: 405 });
-        if (!mayEdit(req)) return new Response("read-only from another device", { status: 405 });
+        // rejections are JSON too, so the page can say why (and fetch a new token after a restart)
+        if (!token) return json({ error: "abx web runs read-only", code: "read_only" }, 405);
+        if (!mayEdit(req)) return json({ error: "read-only from another device", code: "read_only" }, 405);
         const origin = req.headers.get("origin");
         if (origin) {
           let host: string | null = null;
           try {
             host = new URL(origin).host;
           } catch { /* "null" and other opaque origins */ }
-          if (!hostAllowed(host, hosts)) return new Response("forbidden origin", { status: 403 });
+          if (!hostAllowed(host, hosts)) return json({ error: "forbidden origin", code: "origin" }, 403);
         }
-        if (req.headers.get("x-abx-token") !== token) return new Response("bad token", { status: 403 });
+        if (req.headers.get("x-abx-token") !== token) return json({ error: "abx web restarted: reload the page", code: "bad_token" }, 403);
         try {
           const e: any = await req.json();
           if (e?.kind === "raise") {
