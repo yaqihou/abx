@@ -8,7 +8,7 @@
   --line: light-dark(#e1e5ea, #262d38); --line-hi: light-dark(#c9d0d9, #38414f);
   --text: light-dark(#1b2129, #e6eaf0); --text-2: light-dark(#323a45, #cfd6df); --dim: light-dark(#56606d, #949eae); --faint: light-dark(#626b77, #7f8999);
   --idle: light-dark(#1f7a44, #4fb47a); --working: light-dark(#946300, #e8b53e); --blocked: light-dark(#c0352c, #ec5f56); --starting: light-dark(#127290, #4fb6d6); --gone: light-dark(#8d95a0, #5d6675);
-  --dep: light-dark(#6a7381, #8a94a3); --flow: light-dark(#2563d0, #5b9bf0); --req: var(--working); --rep: var(--idle); --note: light-dark(#8146c4, #b07fe0); --talk: light-dark(#8458d6, #b48cf2); --wait: var(--blocked);
+  --dep: light-dark(#6a7381, #8a94a3); --flow: light-dark(#2563d0, #5b9bf0); --req: var(--working); --rep: var(--idle); --note: light-dark(#8146c4, #b07fe0); --talk: light-dark(#8458d6, #b48cf2); --wait: var(--blocked); --desk: light-dark(#0b8584, #3cc6bf);
   --on-accent: #fff;
   --sel-bg: color-mix(in srgb, var(--flow) 11%, transparent);
   --shadow: light-dark(0 8px 28px #1b212924, 0 10px 30px #000c);
@@ -309,6 +309,9 @@ svg.focusing .ghulls { opacity: .45; }
 .band rect { fill: color-mix(in srgb, var(--text) 2.6%, transparent); stroke: color-mix(in srgb, var(--text) 10%, transparent); stroke-width: 1; stroke-dasharray: 2 6; stroke-linecap: round; }
 .band.odd rect { fill: color-mix(in srgb, var(--text) 1.2%, transparent); }
 .band text { fill: var(--faint); font: 600 11px var(--sans); letter-spacing: .12em; text-transform: uppercase; }
+/* desks: their own band, across the flow, before the layers */
+.band.desk rect { fill: color-mix(in srgb, var(--desk) 6%, transparent); stroke: color-mix(in srgb, var(--desk) 45%, transparent); stroke-dasharray: none; }
+.band.desk text { fill: var(--desk); }
 /* project blocks */
 .hull { fill: var(--p-wash); stroke: color-mix(in srgb, var(--p-line) 35%, transparent); stroke-width: 1; stroke-dasharray: 2 5; pointer-events: none; }
 /* in layers a project is one solid block: the relations pass behind it */
@@ -322,6 +325,8 @@ svg.focusing .ghulls { opacity: .45; }
 .pnode.drop rect.pill { stroke: var(--idle) !important; stroke-width: 3; filter: drop-shadow(0 0 8px var(--idle)); }
 .pnode.collapsed rect.pill { stroke-width: 2.2; }
 .pnode.placed rect.pill { stroke-width: 2.2; }
+.pnode.desk rect.pill { stroke-width: 2.2; }
+.hull.desk { stroke: color-mix(in srgb, var(--desk) 70%, transparent); stroke-width: 1.5; stroke-dasharray: none; }
 .pnode .handle { opacity: 0; transition: opacity .15s; cursor: crosshair; }
 .pnode:hover .handle, .pnode .handle.on { opacity: 1; }
 .pnode .handle circle { fill: var(--panel); stroke: var(--flow); stroke-width: 1.5; filter: drop-shadow(0 1px 3px var(--lift)); }
@@ -364,6 +369,10 @@ svg.focusing .ghulls { opacity: .45; }
 .e-link { stroke: var(--dep); stroke-width: 1.4; stroke-dasharray: 5 6; fill: none; }
 .e-flow { stroke: var(--flow); stroke-width: 1.6; fill: none; }
 .e-owner { stroke: var(--flow); stroke-width: 1.2; fill: none; stroke-dasharray: 2 4; }
+.e-desk { stroke: var(--desk); stroke-width: 1.6; fill: none; stroke-dasharray: 9 4 1 3; }
+.e-desk.fresh { animation: flow-fwd 1.2s linear infinite; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--desk) 70%, transparent)); }
+.e-desk.old { opacity: .55; }
+.e-desk.waiting { stroke: var(--wait); animation: flow-fwd 1s linear infinite; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--wait) 60%, transparent)); }
 .e-talk { stroke: var(--talk); fill: none; }
 .e-talk.fresh { stroke-dasharray: 7 5; animation: flow 1.2s linear infinite; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--talk) 70%, transparent)); }
 .e-talk.old { stroke-dasharray: 2 5; }
@@ -410,6 +419,7 @@ td.acts { white-space: nowrap; text-align: right; }
 .bar-mini { display: inline-block; height: 6px; border-radius: 3px; background: var(--talk); vertical-align: middle; margin-left: 6px; opacity: .7; }
 .tag { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--card-hi); color: var(--dim); margin-left: 4px; }
 .tag.helper { color: var(--flow); }
+.tag.desk { color: var(--desk); }
 .tag.notmux { color: var(--faint); }
 .tag.dnd { color: var(--blocked); background: color-mix(in srgb, var(--blocked) 12%, transparent); }
 .statusbar { display: flex; gap: 6px; }
@@ -461,6 +471,7 @@ table.matrix td:not(.self):hover { outline: 2px solid var(--flow); outline-offse
 table.matrix td.uses { color: var(--text); }
 table.matrix td.used { color: var(--dim); }
 table.matrix td.link { color: var(--dep); }
+table.matrix td.desk { color: var(--desk); }
 table.matrix td.rowsel, table.matrix th.rowsel { background: var(--sel-bg); }
 .mlegend { font-size: 11.5px; color: var(--dim); margin-top: 8px; line-height: 1.7; }
 .proposal { border: 1px solid var(--note); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; background: color-mix(in srgb, var(--note) 6%, transparent); }

@@ -43,13 +43,13 @@ export interface Message {
   delivered_via: string | null;
 }
 
-export interface ProjectSpec { name: string; path?: string; upstream: string[]; label?: string; hue?: number }
+export interface ProjectSpec { name: string; path?: string; upstream: string[]; label?: string; hue?: number; desk?: boolean }
 export interface Graph {
   cross_project: string;
   projects: Record<string, ProjectSpec>;
   links: { a: string; b: string }[];
 }
-export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string; label?: string | null; hue?: number | null }
+export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string; label?: string | null; hue?: number | null; on?: boolean }
 export interface Proposal { id: string; from_addr: string; change: ProjectOp; reason: string | null; created_at: number }
 export interface Change { ts: number; event: string; actor: string | null; detail: any }
 export interface Traffic { from: string; to: string; requests: number; replies: number; notices: number; last: number }

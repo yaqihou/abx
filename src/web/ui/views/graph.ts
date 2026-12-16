@@ -10,6 +10,12 @@
  * and a block the user placed stays near that place. "free" is the plain
  * force layout, where cards float around their pill.
  *
+ * Desks (projects with `desk: true`, where the human works across projects)
+ * stand apart from the layers, in a band of their own across the flow: a row
+ * on top when the layers run left to right, a column on the left when they
+ * run top to bottom. A desk line joins a desk to each project it exchanged
+ * messages with in the history window, so its work shows on the canvas.
+ *
  * Also here: the legend (which doubles as the switch for each kind of line),
  * the drawer for projects with no relation, and editing of project relations
  * (drag a project's + onto another, click an arrow).
@@ -34,7 +40,7 @@ interface GNode {
   /** Created in this update: it has no place yet. */
   fresh?: boolean;
   // project
-  name?: string; depth?: number; layer?: number; lane?: number; spec?: any; hue?: number; short?: string; count?: number; chained?: boolean; collapsed?: boolean; busy?: number;
+  name?: string; desk?: boolean; depth?: number; layer?: number; lane?: number; spec?: any; hue?: number; short?: string; count?: number; chained?: boolean; collapsed?: boolean; busy?: number;
   /** Layered layouts: where the user put it along its lane. */
   anchor?: number | null;
   // session
@@ -43,6 +49,8 @@ interface GNode {
 interface GEdge {
   a: string; b: string; kind: string; len: number; str: number;
   label?: string; n?: number; fwd?: boolean; back?: boolean; last?: number; tip?: string;
+  /** desk only: someone waits on the other side right now. */
+  waiting?: boolean;
   /** dep only: part of a dependency circle; drawn against the flow. */
   cyc?: boolean; against?: boolean;
   /** Not drawn (its kind is hidden); it still shapes the layout, so hiding lines moves nothing. */
@@ -73,6 +81,12 @@ const openMsgs = new Set<string>();
 interface Band { layer: number; lo: number; hi: number; lanes: { lo: number; hi: number }[]; label: string }
 const BAND_GAP = 120, LANE_GAP = 56, PER_LANE = 6, BLOCK_GAP = 26, HULL_PAD = 10;
 let layering: Layering | null = null, layered = false, bands: Band[] = [];
+/** The desk band (layered layouts): its extent on both axes, or null without desks. */
+let deskBand: { mainLo: number; mainHi: number; crossLo: number; crossHi: number } | null = null;
+const DESK_GAP = 64;
+/** Desk projects, and the projects each one exchanged messages with in the window. */
+let desks = new Set<string>();
+const deskPartners = new Map<string, string[]>();
 /** Smoothed depth of each lane ("layer:lane"), and the lane each project keeps. */
 const laneExt = new Map<string, number>();
 const laneOf = new Map<string, number>();
@@ -98,6 +112,7 @@ const places = () => state.prefs.places[state.prefs.layout === "td" ? "td" : "lr
 const LINES: { id: string; label: string; hint: string; sw: string; sub?: boolean }[] = [
   { id: "dep", label: "dependency", hint: "the arrow points from the upstream project to the one that uses it (solid line)", sw: "e-dep" },
   { id: "link", label: "link", hint: "projects that may talk, without a dependency (dashed line)", sw: "e-link" },
+  { id: "desk", label: "desk exchange", hint: "a desk and a project it exchanged messages with in the history window (thicker: more messages; running: within 90 s; red: someone waits)", sw: "e-desk" },
   { id: "talk", label: "conversation", hint: "sessions that talked to each other (thicker: more messages)", sw: "e-talk" },
   { id: "request", label: "requests", hint: "count requests: one session asked another for something", sw: "", sub: true },
   { id: "reply", label: "replies", hint: "count replies: answers to requests", sw: "", sub: true },
@@ -145,6 +160,32 @@ function conversations(v: View, log: Message[], hid: Set<string>): Conv[] {
     if (x.kind === "request") e.req++; else if (x.kind === "reply") e.rep++; else e.not++;
     e.last = Math.max(e.last, x.created_at);
     m.set(key, e);
+  }
+  return [...m.values()];
+}
+
+interface DeskLine { desk: string; other: string; n: number; req: number; rep: number; not: number; last: number; out: number; in: number }
+/** What each desk exchanged with each project in the history window (in Live too: a desk line is its standing work). */
+function deskLines(v: View, hid: Set<string>): DeskLine[] {
+  if (!desks.size) return [];
+  const span = state.prefs.span;
+  const traffic = span !== DAY_MS && state.wide?.span === span ? state.wide.traffic : v.traffic;
+  const k = { req: hid.has("request") ? 0 : 1, rep: hid.has("reply") ? 0 : 1, not: hid.has("notify") ? 0 : 1 };
+  const m = new Map<string, DeskLine>();
+  for (const t of traffic) {
+    const a = projOf(t.from), b = projOf(t.to);
+    if (!a || !b || a === b || t.from === "human" || t.to === "human") continue;
+    const n = t.requests * k.req + t.replies * k.rep + t.notices * k.not;
+    if (!n) continue;
+    // a line per desk end: desk to desk counts for both
+    for (const [desk, other, out] of [[a, b, true], [b, a, false]] as const) {
+      if (!desks.has(desk) || (desks.has(other) && desk > other)) continue;
+      const key = desk + "\u0000" + other;
+      const e = m.get(key) ?? { desk, other, n: 0, req: 0, rep: 0, not: 0, last: 0, out: 0, in: 0 };
+      e.n += n; e.req += t.requests; e.rep += t.replies; e.not += t.notices; e.last = Math.max(e.last, t.last);
+      if (out) e.out += n; else e.in += n;
+      m.set(key, e);
+    }
   }
   return [...m.values()];
 }
@@ -204,6 +245,7 @@ function placeBlocks(rank: Map<string, number>, all: boolean) {
   const H = horizontal();
   const lanes = new Map<string, Cluster[]>();
   for (const c of clusters) {
+    if (c.p.desk) continue;
     const key = c.p.layer + ":" + c.p.lane;
     lanes.set(key, [...(lanes.get(key) ?? []), c]);
   }
@@ -244,11 +286,21 @@ function updateGraph(v: View, log: Message[]) {
   for (const p of Object.values(g.projects)) for (const u of p.upstream) names.add(u);
   for (const l of g.links) { names.add(l.a); names.add(l.b); }
   for (const s of v.sessions) names.add(s.project);
+  desks = new Set(Object.values(g.projects).filter((p) => p.desk).map((p) => p.name));
+  // desks stand outside the layers: their own relations do not place anything
   const deps = Object.values(g.projects).flatMap((p) => p.upstream.map((u) => [u, p.name] as const));
   const links = g.links.map((l) => [l.a, l.b] as const);
-  const L = (layering = layerProjects(names, deps, links));
-  const related = new Set([...deps.flat(), ...links.flat()]);
-  isolated = [...names].filter((p) => !related.has(p)).sort((a, b) => shortName(a).localeCompare(shortName(b)));
+  const outside = (pair: readonly [string, string]) => !desks.has(pair[0]) && !desks.has(pair[1]);
+  const L = (layering = layerProjects([...names].filter((p) => !desks.has(p)), deps.filter(outside), links.filter(outside)));
+  const dl = deskLines(v, hid);
+  deskPartners.clear();
+  for (const d of dl) {
+    deskPartners.set(d.desk, [...(deskPartners.get(d.desk) ?? []), d.other]);
+    if (desks.has(d.other)) deskPartners.set(d.other, [...(deskPartners.get(d.other) ?? []), d.desk]);
+  }
+  // a project a desk works with is on the canvas, not in the drawer
+  const related = new Set([...deps.flat(), ...links.flat(), ...dl.map((d) => d.other)]);
+  isolated = [...names].filter((p) => !related.has(p) && !desks.has(p)).sort((a, b) => shortName(a).localeCompare(shortName(b)));
   const shelved = new Set(state.prefs.shelf ? isolated.filter((p) => !takenOut(p)) : []);
 
   const shown = (s: Session) => !shelved.has(s.project) && (!state.prefs.hideQuiet || talking.has(s.addr) || ["working", "blocked", "starting"].includes(s.status) || isSelected(s));
@@ -261,7 +313,7 @@ function updateGraph(v: View, log: Message[]) {
   const wasLayered = layered;
   layered = state.prefs.layout !== "free" && L.count > 0;
   if (layered !== wasLayered) alpha = Math.max(alpha, 0.7);
-  const rank = assignLanes(L, shownProjects, deps, links);
+  const rank = assignLanes(L, shownProjects.filter((p) => !desks.has(p)), deps.filter(outside), links.filter(outside));
   const saved = places();
 
   const seen = new Set<string>();
@@ -275,7 +327,8 @@ function updateGraph(v: View, log: Message[]) {
     seen.add(id);
     const n = upsertNode(id, "project", { x: ((L.layer.get(p) ?? 0) - 1) * 300 + (Math.random() - 0.5) * 300, y: (Math.random() - 0.5) * 300 });
     const mine = v.sessions.filter((s) => s.project === p);
-    Object.assign(n, { name: p, depth: L.loose.has(p) ? 0 : L.layer.get(p) ?? 0, layer: L.layer.get(p) ?? L.count, lane: laneOf.get(p) ?? 0, anchor: saved[p]?.at ?? null,
+    const desk = desks.has(p);
+    Object.assign(n, { name: p, desk, depth: desk || L.loose.has(p) ? 0 : L.layer.get(p) ?? 0, layer: desk ? -1 : L.layer.get(p) ?? L.count, lane: desk ? 0 : laneOf.get(p) ?? 0, anchor: desk ? null : saved[p]?.at ?? null,
       spec: g.projects[p] ?? null, hue: hue(p), short: cut(shortName(p), 24), count: mine.length, collapsed: col.has(p) && mine.length > 0, busy: mine.filter((s) => s.status === "working" || s.status === "blocked").length });
     const extra = n.count ? textW(" " + n.count, F2) + 22 : 0;
     n.hw = (textW(n.short!, FP) + extra) / 2 + 14 + (n.collapsed ? 4 : 0);
@@ -314,6 +367,11 @@ function updateGraph(v: View, log: Message[]) {
   if (!layered) for (const s of sessions) add(s.addr, "p:" + s.project, "member", 50 + nodes.get(s.addr)!.hw * 0.5, 0.7);
   for (const [u, d] of deps) add("p:" + u, "p:" + d, "dep", 280, 0.06, { cyc: L.cyclic.has(depKey(u, d)), against: L.back.has(depKey(u, d)) });
   for (const l of g.links) add("p:" + l.a, "p:" + l.b, "link", 260, 0.04);
+  for (const d of dl) {
+    const waiting = waits.some((w) => (projOf(w.from) === d.desk && projOf(w.to) === d.other) || (projOf(w.from) === d.other && projOf(w.to) === d.desk));
+    const tip = `desk ${d.desk} ⇄ ${d.other}: ${d.n} message(s) (${d.out} from the desk, ${d.in} to it; ${d.req} req, ${d.rep} rep, ${d.not} notices)${waiting ? "\nsomeone waits on the other side right now" : ""}`;
+    add("p:" + d.desk, "p:" + d.other, "desk", 260, 0.03, { n: d.n, last: d.last, tip, waiting });
+  }
   const chained = new Set(deps.flatMap(([u, d]) => ["p:" + u, "p:" + d]));
   for (const n of nodes.values()) if (n.kind === "project") n.chained = chained.has(n.id);
   maxDepth = Math.max(0, ...[...nodes.values()].filter((n) => n.chained).map((n) => n.depth ?? 0));
@@ -366,7 +424,7 @@ function nodeSvg(n: GNode): string {
     // the fold: one click hides or shows the project's sessions
     const cx = x0 + nameW + 10 + textW(String(n.count), F2) + 9;
     const fold = n.count ? `<g class="fold" data-fold="${esc(n.name!)}"><title>${n.collapsed ? "show its sessions" : "fold its sessions into the project"}</title><circle cx="${cx}" r="7.5"/><path d="${n.collapsed ? `M${cx - 1.5},-3.2l3.2,3.2l-3.2,3.2` : `M${cx - 3.2},-1.5l3.2,3.2l3.2,-3.2`}"/></g>` : "";
-    return `<g class="pnode${sel}${n.collapsed ? " collapsed" : ""}${n.anchor != null ? " placed" : ""}" style="--h:${n.hue}" data-nid="${esc(n.id)}" data-proj="${esc(n.name!)}"><title>${esc(`${n.name}\n${path}\n${n.count} live session(s)${n.collapsed ? " (folded)" : ""}\n(right-click for actions)`)}</title>
+    return `<g class="pnode${sel}${n.desk ? " desk" : ""}${n.collapsed ? " collapsed" : ""}${n.anchor != null ? " placed" : ""}" style="--h:${n.hue}" data-nid="${esc(n.id)}" data-proj="${esc(n.name!)}"><title>${esc(`${n.name}${n.desk ? " (desk: talks with every project)" : ""}\n${path}\n${n.count} live session(s)${n.collapsed ? " (folded)" : ""}\n(right-click for actions)`)}</title>
       ${stack}<rect class="pill" x="${-n.hw}" y="${-n.hh}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}" style="fill:var(--p-bg);stroke:var(--p-line)"/><rect class="sheen" x="${-n.hw}" y="${-n.hh}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}"/>
       <text class="pname" x="${x0}" dy="4.2" style="fill:var(--p-text)">${esc(n.short!)}</text>
       ${n.count ? `<text class="pcount" x="${x0 + nameW + 8}" dy="4" style="fill:var(--p-mid)">${n.count}</text>` : ""}${fold}${busy}${handle}</g>`;
@@ -416,12 +474,18 @@ function buildDom() {
     else if (e.kind === "flow") { marks = ' marker-end="url(#a-flow)"'; tip = `${e.a} ${e.label} ${e.b}`; }
     else if (e.kind === "wait") { marks = ' marker-end="url(#a-wait)"'; tip = e.tip!; }
     else if (e.kind === "link") tip = `link ${e.a.slice(2)} ⇄ ${e.b.slice(2)}`;
+    else if (e.kind === "desk") {
+      const age = now - e.last!;
+      style = ` style="stroke-width:${Math.min(5, 1.3 + Math.log2(e.n!) * 0.8).toFixed(1)}"`;
+      cls += (age < FRESH_MS ? " fresh" : age > 3600e3 ? " old" : "") + (e.waiting ? " waiting" : "");
+      tip = `${e.tip}\nlast message ${age < 60000 ? "<1m ago" : ago(e.last)} (window: ${spanLabel()})`;
+    }
     else if (e.kind === "owner") tip = `${e.a} started helper ${e.b}`;
     const editable = !ro && (e.kind === "dep" || e.kind === "link");
     const t = tip ? `<title>${esc(tip + (editable ? "\n(click to change, or drag it away to remove)" : ""))}</title>` : "";
     const html = `<g data-edge="${i}"${e.off ? ' style="display:none"' : ""}>${editable ? `<path class="hit">${t}</path>` : ""}<path class="${cls}"${style}${marks}>${t}</path></g>`;
     // in layers the project relations run behind the project blocks
-    (layered && (e.kind === "dep" || e.kind === "link") ? under : over).push(html);
+    (layered && (e.kind === "dep" || e.kind === "link" || e.kind === "desk") ? under : over).push(html);
   });
   setHtml(underEl, under.join(""));
   setHtml(edgesEl, over.join(""));
@@ -430,7 +494,7 @@ function buildDom() {
     if (!e) continue;
     e.g = g; e.el = g.lastElementChild as SVGPathElement; e.hit = g.querySelector(".hit");
   }
-  setHtml(hullsEl, hulls.map((hl) => `<rect class="hull${layered ? " block" : ""}" rx="15" style="--h:${hl.p.hue}"/>`).join(""));
+  setHtml(hullsEl, hulls.map((hl) => `<rect class="hull${layered ? " block" : ""}${hl.p.desk ? " desk" : ""}" rx="15" style="--h:${hl.p.hue}"/>`).join(""));
   hulls.forEach((hl, i) => (hl.el = hullsEl.children[i] as SVGRectElement));
   svgEl.classList.toggle("layered", layered);
   applyHighlight();
@@ -463,6 +527,7 @@ function stepFree() {
     const aspect = Math.max(1, (canvasEl.clientWidth || 900) / h);
     for (const n of list) {
       if (n.kind === "human") { n.vx += (-(maxDepth / 2) * 300 - 280 - n.x) * 0.05 * alpha; n.vy += (-200 - n.y) * 0.05 * alpha; continue; }
+      if (n.kind === "project" && n.desk) n.vy += (-360 - n.y) * 0.05 * alpha;
       if (n.kind === "project" && n.chained) n.vx += (((n.depth ?? 0) - maxDepth / 2) * 300 - n.x) * 0.05 * alpha;
       n.vx += -n.x * (0.012 / aspect) * alpha;
       n.vy += -n.y * 0.03 * alpha;
@@ -526,6 +591,7 @@ function stepLayered() {
   const crossLo = (c: Cluster) => (H ? c.box.t : c.box.l), crossHi = (c: Cluster) => (H ? c.box.b : c.box.r);
   const rows = new Map<number, Cluster[][]>();
   for (const c of clusters) {
+    if (c.p.desk) continue;
     const row = rows.get(c.p.layer ?? 0) ?? rows.set(c.p.layer ?? 0, []).get(c.p.layer ?? 0)!;
     (row[c.p.lane ?? 0] ??= []).push(c);
   }
@@ -596,8 +662,14 @@ function stepLayered() {
       }
     });
   }
+  placeDesks(H, out);
   const you = nodes.get("human");
-  if (you && !you.pinned && out.length) {
+  if (you && !you.pinned && deskBand) {
+    // you sit at your desks, before the first of them
+    const main = deskBand.mainLo - 30 - (H ? you.hw : you.hh), cross = deskBand.crossLo + (H ? you.hh : you.hw);
+    if (H) { you.vx += (main - you.x) * 0.08; you.vy += (cross - you.y) * 0.08; } else { you.vy += (main - you.y) * 0.08; you.vx += (cross - you.x) * 0.08; }
+  }
+  else if (you && !you.pinned && out.length) {
     // you stand before the first layer
     const main = out[0]!.lo - 120;
     if (H) { you.vx += (main - you.x) * 0.08; you.vy += -you.y * 0.02; } else { you.vy += (main - you.y) * 0.08; you.vx += -you.x * 0.02; }
@@ -614,9 +686,40 @@ function stepLayered() {
   }
 }
 
+/**
+ * Desks, in layered layouts: side by side along the flow, centred, in a band
+ * before the layers on the cross axis (a row on top for layers →, a column on
+ * the left for layers ↓). Their headers line up; the layers never move for them.
+ */
+function placeDesks(H: boolean, out: Band[]) {
+  const list = clusters.filter((c) => c.p.desk).sort((a, b) => a.p.name!.localeCompare(b.p.name!));
+  if (!list.length) { deskBand = null; return; }
+  const mainLo = (c: Cluster) => (H ? c.box.l : c.box.t), mainHi = (c: Cluster) => (H ? c.box.r : c.box.b);
+  const crossLo = (c: Cluster) => (H ? c.box.t : c.box.l), crossHi = (c: Cluster) => (H ? c.box.b : c.box.r);
+  // the near edge of the layers, their band labels included (see drawBands)
+  let c0 = Infinity;
+  for (const c of clusters) if (!c.p.desk) { const b = hullBox(c); c0 = Math.min(c0, H ? b.y0 : b.x0); }
+  if (!Number.isFinite(c0)) c0 = 0;
+  if (out.length) c0 -= H ? 54 : 30;
+  const gap = BLOCK_GAP * 2;
+  const total = list.reduce((sum, c) => sum + mainHi(c) - mainLo(c), 0) + gap * (list.length - 1);
+  const deep = Math.max(...list.map((c) => crossHi(c) - crossLo(c)));
+  const end = c0 - DESK_GAP, top = end - deep;
+  let at = -total / 2;
+  for (const c of list) {
+    const p = c.p;
+    const main = at - mainLo(c), cross = top - crossLo(c);
+    if (!p.pinned) {
+      if (H) { p.vx += (main - p.x) * 0.2; p.vy += (cross - p.y) * 0.2; } else { p.vy += (main - p.y) * 0.2; p.vx += (cross - p.x) * 0.2; }
+    }
+    at += mainHi(c) - mainLo(c) + gap;
+  }
+  deskBand = { mainLo: -total / 2, mainHi: total / 2, crossLo: top, crossHi: end };
+}
+
 function step() {
   if (layered) stepLayered();
-  else { bands = []; stepFree(); }
+  else { bands = []; deskBand = null; stepFree(); }
 }
 
 const boxReach = (hw: number, hh: number, ux: number, uy: number) => Math.min(Math.abs(ux) > 1e-6 ? hw / Math.abs(ux) : 1e9, Math.abs(uy) > 1e-6 ? hh / Math.abs(uy) : 1e9) + 4;
@@ -640,7 +743,17 @@ function edgePath(e: { a: string; b: string; kind: string; against?: boolean }) 
     const c1 = H ? [x1 + k, y1] : [x1, y1 + k], c2 = H ? [x2 - k, y2] : [x2, y2 - k];
     return { d: `M${f1(x1)},${f1(y1)} C${f1(c1[0]!)},${f1(c1[1]!)} ${f1(c2[0]!)},${f1(c2[1]!)} ${f1(x2)},${f1(y2)}`, at: (t: number) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }) };
   }
-  if (layered && e.kind === "link") {
+  if (layered && e.kind === "desk" && !(b.desk && a.desk)) {
+    // out of the desk band: from the desk's side that faces the layers into the near side of the project
+    const H = horizontal(), ca = clusterOf(e.a), cb = clusterOf(e.b);
+    const mid = (c: Cluster | undefined, n: GNode, h: boolean) => (h ? n.x + ((c?.box.l ?? 0) + (c?.box.r ?? 0)) / 2 : n.y + ((c?.box.t ?? 0) + (c?.box.b ?? 0)) / 2);
+    const x1 = H ? mid(ca, a, true) : a.x + (ca?.box.r ?? a.hw), y1 = H ? a.y + (ca?.box.b ?? a.hh) : mid(ca, a, false);
+    const x2 = H ? mid(cb, b, true) : b.x + (cb?.box.l ?? -b.hw) - 3, y2 = H ? b.y + (cb?.box.t ?? -b.hh) - 3 : mid(cb, b, false);
+    const k = Math.max(60, Math.abs(H ? y2 - y1 : x2 - x1) * 0.5);
+    const c1 = H ? [x1, y1 + k] : [x1 + k, y1], c2 = H ? [x2, y2 - k] : [x2 - k, y2];
+    return { d: `M${f1(x1)},${f1(y1)} C${f1(c1[0]!)},${f1(c1[1]!)} ${f1(c2[0]!)},${f1(c2[1]!)} ${f1(x2)},${f1(y2)}`, at: (t: number) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }) };
+  }
+  if (layered && (e.kind === "link" || e.kind === "desk")) {
     // between the two blocks, edge to edge
     const ca = clusterOf(e.a), cb = clusterOf(e.b);
     const ax = a.x + ((ca?.box.l ?? 0) + (ca?.box.r ?? 0)) / 2, ay = a.y + ((ca?.box.t ?? 0) + (ca?.box.b ?? 0)) / 2;
@@ -718,10 +831,26 @@ function drawMessages() {
 
 function drawBands() {
   const H = horizontal();
-  setHtml(bandsEl, bands.map((b, i) => `<g class="band${i % 2 ? " odd" : ""}"><rect rx="18"/><text>${esc(b.label)}</text></g>`).join(""));
+  const desk = layered ? deskBand : null;
+  setHtml(bandsEl, bands.map((b, i) => `<g class="band${i % 2 ? " odd" : ""}"><rect rx="18"/><text>${esc(b.label)}</text></g>`).join("")
+    + (desk ? `<g class="band desk"><title>desks talk with every project; a line joins a desk to each project it exchanged messages with (${spanLabel()})</title><rect rx="18"/><text>${desks.size > 1 ? "desks" : "desk"}</text></g>` : ""));
+  if (desk) {
+    // the desk band runs the whole length of the layers
+    const el = bandsEl.lastElementChild!, r = el.children[1]!, t = el.lastElementChild as SVGTextElement;
+    const m0 = Math.min(desk.mainLo, bands[0]?.lo ?? desk.mainLo) - 26, m1 = Math.max(desk.mainHi, bands[bands.length - 1]?.hi ?? desk.mainHi) + 26;
+    const k0 = desk.crossLo - (H ? 34 : 30), k1 = desk.crossHi + 18;
+    const box = H ? [m0, k0, m1 - m0, k1 - k0] : [k0, m0, k1 - k0, m1 - m0];
+    r.setAttribute("x", f1(box[0]!)); r.setAttribute("y", f1(box[1]!));
+    r.setAttribute("width", f1(Math.max(0, box[2]!))); r.setAttribute("height", f1(Math.max(0, box[3]!)));
+    const fs = Math.min(26, 11 / Math.max(view.k, 0.2));
+    t.style.fontSize = fs.toFixed(1) + "px";
+    if (H) { t.removeAttribute("transform"); t.setAttribute("x", f1(box[0]! + 14)); t.setAttribute("y", f1(box[1]! + 9 + fs)); }
+    else { const x = box[0]! + 6 + fs, y = box[1]! + box[3]! - 14; t.setAttribute("x", f1(x)); t.setAttribute("y", f1(y)); t.setAttribute("transform", `rotate(-90 ${f1(x)} ${f1(y)})`); }
+  }
   if (!bands.length) return;
   let c0 = Infinity, c1 = -Infinity;
   for (const c of clusters) {
+    if (c.p.desk) continue;
     const b = hullBox(c);
     c0 = Math.min(c0, H ? b.y0 : b.x0); c1 = Math.max(c1, H ? b.y1 : b.x1);
   }
@@ -1234,7 +1363,7 @@ function renderSelection(v: View) {
     const links = g.links.filter((l) => l.a === p || l.b === p).map((l) => (l.a === p ? l.b : l.a));
     const live = v.sessions.filter((s) => s.project === p);
     const L = layering;
-    const where = isolated.includes(p) ? "isolated: no dependency, no link" : L && L.layer.has(p) ? bandLabel(L.layer.get(p)!) : "";
+    const where = spec?.desk ? "desk: talks with every project, drawn above the layers" : isolated.includes(p) ? "isolated: no dependency, no link" : L && L.layer.has(p) ? bandLabel(L.layer.get(p)!) : "";
     const list = (label: string, xs: string[]) => xs.length ? `<div class="row"><span class="dim">${label}</span><span>${xs.map((x) => `<b>${esc(shortName(x))}</b>`).join(", ")}</span></div>` : "";
     const ro = readOnly();
     // how it is shown: a name and a colour of your choice (the name in the project file stays its identity)
@@ -1249,7 +1378,7 @@ function renderSelection(v: View) {
       ${where ? `<div class="dim">${esc(where)}</div>` : ""}
       ${look}
       <div style="margin-top:6px">${live.map((s) => `<div class="row"><span>${who(s.addr)}</span><span class="dim">${esc(s.status)}</span></div>`).join("") || `<div class="dim">no live sessions</div>`}</div>
-      <div style="margin-top:6px">${list("uses", ups)}${list("used by", downs)}${list("linked with", links)}</div>
+      <div style="margin-top:6px">${list("uses", ups)}${list("used by", downs)}${list("linked with", links)}${list(`desk work (${spanLabel()})`, deskPartners.get(p) ?? [])}</div>
       <div class="actions"><button data-goto="projects">edit relations</button>${live.length ? `<button data-collapse="${esc(p)}">${collapsed().has(p) ? "show sessions" : "fold sessions"}</button>` : ""}</div>`;
   } else if (sel?.kind === "session") {
     const s = v.sessions.find((x) => x.addr === sel.addr);
@@ -1276,7 +1405,9 @@ function saveLabel(inp: HTMLInputElement) {
 function render() {
   const v = state.view;
   if (!v) return;
-  if (state.prefs.mode === "history" && state.prefs.span !== DAY_MS) void loadTraffic(state.prefs.span);
+  // desk lines always use the history window, in Live too
+  const anyDesk = Object.values(v.graph.projects).some((p) => p.desk);
+  if ((state.prefs.mode === "history" || anyDesk) && state.prefs.span !== DAY_MS) void loadTraffic(state.prefs.span);
   toolsH = (root.querySelector(".gtools") as HTMLElement).offsetHeight || 30;
   rightInset = state.prefs.legendOpen && canvasEl.clientWidth > 900 ? 244 : isolated.length ? 30 : 0;
   updateGraph(v, state.log);
@@ -1315,7 +1446,7 @@ export const graphView: ViewModule = {
         <div class="glegend">
           <button class="glegend-head" type="button" title="the legend: tick a line to draw it (G)">Legend <span class="n"></span></button>
           <div class="glegend-body">
-            ${LINES.filter((l) => l.id === "dep" || l.id === "link").map(lineRow).join("")}
+            ${LINES.filter((l) => l.id === "dep" || l.id === "link" || l.id === "desk").map(lineRow).join("")}
             <div class="row-dim">${sample("e-dep cyc")}dependency in a circle</div>
             ${lineRow(LINES.find((l) => l.id === "talk")!)}
             <div class="row-dim">${sample("e-talk fresh")}running dashes: within 90 s</div>

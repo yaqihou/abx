@@ -317,3 +317,66 @@ describe("rendering", () => {
     expect(t).toContain("1 session(s) in unrelated projects");
   });
 });
+
+describe("desks", () => {
+  const g = parseGraph(`
+projects:
+  app: { upstream: [api] }
+  api: {}
+  other: {}
+  bench: { desk: true }
+  odd: { desk: maybe }
+links:
+  - bench <-> app
+`);
+
+  test("parse: desk: true marks a desk; anything else is ignored with a warning", () => {
+    expect(g.projects.bench!.desk).toBe(true);
+    expect(g.projects.app!.desk).toBeUndefined();
+    expect(g.projects.odd!.desk).toBeUndefined();
+    expect(g.warnings.some((w) => w.includes("projects.odd.desk"))).toBe(true);
+  });
+
+  test("a desk and every project may message each other, both ways; a link still wins", () => {
+    expect(decide(g, "bench/cc", "other/x")).toMatchObject({ allowed: true, relation: "desk" });
+    expect(decide(g, "other/x", "bench/cc")).toMatchObject({ allowed: true, relation: "desk" });
+    expect(decide(g, "bench/cc", "other/x").rule).toContain("bench is a desk");
+    expect(decide(g, "bench/cc", "app/x").relation).toBe("link");
+    expect(decide(g, "other/x", "api/y").allowed).toBe(false);
+  });
+
+  test("agents need no link to a desk; dependencies are judged as usual", () => {
+    expect(judgeAgentRelation(g, "other", "bench", "link").verdict).toBe("exists");
+    expect(judgeAgentRelation(g, "bench", "other", "link").verdict).toBe("exists");
+    expect(judgeAgentRelation(g, "other", "bench", "upstream").verdict).toBe("apply");
+  });
+
+  test("reach: a desk reaches every project; every project reaches the desks", () => {
+    const fromDesk = reachableProjects(g, "bench");
+    expect(fromDesk.find((r) => r.project === "other")?.relation).toBe("desk");
+    expect(fromDesk.find((r) => r.project === "app")?.relation).toBe("link");
+    expect(reachableProjects(g, "other")).toEqual([{ project: "bench", relation: "desk" }]);
+  });
+
+  test("the desk op sets and clears the flag", () => {
+    const dir = mkdtempSync(join(tmpdir(), "abx-graph-"));
+    const file = join(dir, "projects.yaml");
+    try {
+      writeFileSync(file, "projects:\n  bench: { label: WORKBENCH }\n");
+      expect(applyProjectOp(file, parseProjectOp({ op: "desk", project: "bench" }))).toBe(true);
+      expect(loadGraph(file).projects.bench).toMatchObject({ desk: true, label: "WORKBENCH" });
+      expect(applyProjectOp(file, { op: "desk", project: "bench", on: true })).toBe(false);
+      expect(applyProjectOp(file, parseProjectOp({ op: "desk", project: "bench", on: false }))).toBe(true);
+      expect(loadGraph(file).projects.bench!.desk).toBeUndefined();
+      expect(readFileSync(file, "utf8")).not.toContain("desk");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the dependency tree names the desks and leaves them out of 'no dependencies'", () => {
+    const t = renderDependencyTree(g).join("\n");
+    expect(t).toContain("desk: bench");
+    expect(t).not.toMatch(/no dependencies:.*bench/);
+  });
+});

@@ -84,6 +84,7 @@ Graph, layer 1: projects (stable; who may talk across projects)
   project link <a> <b> | unlink <a> <b>  non-dependency projects that may talk
   project rm <name>
   project style <name> [--label TEXT | --no-label] [--hue 0-359 | --no-hue]   how monitors show it
+  project desk <name> [--off]        a central desk: talks with every project, drawn above the layers
   project edit | path | check        the YAML file (abxd reloads it on change)
   project proposals | approve <id> | reject <id>   changes proposed by agents
 
@@ -535,6 +536,7 @@ async function graphCmd(rest: string[], a: Args): Promise<number> {
     case "link":
     case "unlink":
     case "style":
+    case "desk":
     case "proposals":
     case "approve":
     case "reject":
@@ -567,6 +569,7 @@ async function projectCmd(rest: string[], a: Args): Promise<number> {
         upstream: upstreamOf(g, n),
         downstream: downstreamOf(g, n),
         links: linksOf(g, n),
+        desk: !!g.projects[n]?.desk,
         sessions: v.sessions.filter((s) => s.project === n).map((s) => s.name),
       }));
       out(json, { file: v.file, cross_project: g.cross_project, projects: rows }, () =>
@@ -620,6 +623,9 @@ async function projectCmd(rest: string[], a: Args): Promise<number> {
       if (change.label === undefined && change.hue === undefined) throw new Error(usage);
       return edit(change);
     }
+    case "desk":
+      if (!rest[1]) throw new Error("usage: abx project desk <name> [--off]");
+      return edit({ op: "desk", project: rest[1], on: !a.flags.off });
     case "path":
       console.log(p.graph);
       return 0;

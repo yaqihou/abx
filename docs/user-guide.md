@@ -46,6 +46,16 @@ Who works with whom. Projects are pills; their sessions are cards.
   projects that use it come after it; there are as many layers as the longest
   chain of dependencies needs. A linked project stands in the band of the
   project it is linked with.
+- **Desks**: a project marked as a desk (right-click it → "Make it a desk", or
+  `abx project desk <name>`; `--off` to undo) is where you work across
+  projects, such as a workbench folder. Its sessions may message every
+  project, and every project may message it, without dependencies or links.
+  In layers it stands apart in a **desk** band: a row across the top for
+  layers →, a column on the left for layers ↓. A teal dash-dot **desk line**
+  runs from the desk to each project it exchanged messages with in the
+  History window (24 hours unless you chose another, in Live too): thicker
+  with more messages, running when a message is under 90 s old, faded after
+  an hour, red while someone waits on the other side. Hover it for the counts.
 - **In layers a project is one block**: the pill on top, its sessions stacked
   under it. Drag the block (by the pill or a card) along its band; the others
   make room. A block you placed stays near that place (thicker outline) and

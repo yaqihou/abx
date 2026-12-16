@@ -45,7 +45,7 @@ function card(v: View, p: string, all: string[]): string {
   const others = all.filter((x) => x !== p && !ups.includes(x) && !downs.includes(x) && !links.includes(x));
   const sel = state.selected?.kind === "project" && state.selected.name === p;
   return `<div class="pcard${sel ? " sel" : ""}" data-proj="${esc(p)}">
-    <div class="ph">${projChip(p)}<span class="full">${esc(p)}</span>${spec ? "" : `<span class="tag" title="has sessions or relations, but no entry in projects.yaml">not declared</span>`}<span style="flex:1"></span>
+    <div class="ph">${projChip(p)}<span class="full">${esc(p)}</span>${spec?.desk ? `<span class="tag desk" title="a central desk: it talks with every project, without dependencies or links">desk</span>` : ""}${spec ? "" : `<span class="tag" title="has sessions or relations, but no entry in projects.yaml">not declared</span>`}<span style="flex:1"></span>
       <span class="faint">${live.length} live</span><button class="ghost" data-pmenu="${esc(p)}" title="more actions">⋯</button></div>
     <div class="path">${esc(spec?.path ? homeTilde(spec.path) : "no path")}</div>
     <div class="rels">
@@ -71,10 +71,11 @@ function matrix(v: View, names: string[]): string {
     const used = (g.projects[c]?.upstream ?? []).includes(r);
     const link = g.links.some((l) => (l.a === r && l.b === c) || (l.a === c && l.b === r));
     const n = traffic.get([r, c].sort().join("\u0000")) ?? 0;
-    const sym = uses ? "●" : used ? "○" : link ? "⇄" : "";
-    const cls = uses ? "uses" : used ? "used" : link ? "link" : "";
+    const desk = !uses && !used && !link && (!!g.projects[r]?.desk || !!g.projects[c]?.desk);
+    const sym = uses ? "●" : used ? "○" : link ? "⇄" : desk ? "◇" : "";
+    const cls = uses ? "uses" : used ? "used" : link ? "link" : desk ? "desk" : "";
     const bg = n ? `background:color-mix(in srgb, var(--talk) ${Math.round(12 + (50 * n) / max)}%, transparent)` : "";
-    const tip = `${r} × ${c}\n${uses ? `${r} uses ${c}` : used ? `${c} uses ${r}` : link ? "linked" : "no relation: sessions may not talk (unless cross_project is open)"}${n ? `\n${n} message(s) in 24 h` : ""}\n(click to change)`;
+    const tip = `${r} × ${c}\n${uses ? `${r} uses ${c}` : used ? `${c} uses ${r}` : link ? "linked" : desk ? `${g.projects[r]?.desk ? r : c} is a desk: they may talk` : "no relation: sessions may not talk (unless cross_project is open)"}${n ? `\n${n} message(s) in 24 h` : ""}\n(click to change)`;
     return `<td class="${cls}${r === sel ? " rowsel" : ""}" data-r="${esc(r)}" data-c="${esc(c)}" style="${bg}" title="${esc(tip)}">${sym}</td>`;
   }).join("")}</tr>`).join("");
   return `<h3>Relation matrix <span class="n">row × column</span></h3><table class="matrix">${head}${body}</table>

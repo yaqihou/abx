@@ -146,7 +146,10 @@ export function projectMenu(ev: MouseEvent, name: string, extra: MenuEntry[] = [
     { label: "Copy name", run: () => copy(name) },
   ];
   if (spec?.path) items.push({ label: "Copy path", run: () => copy(spec.path!) });
-  if (!readOnly() && spec) items.push("-", editItem("Remove project", { kind: "project", change: { op: "remove", project: name } }, { danger: true }));
+  if (!readOnly()) items.push("-", spec?.desk
+    ? editItem("No longer a desk", { kind: "project", change: { op: "desk", project: name, on: false } })
+    : editItem("Make it a desk  (talks with every project)", { kind: "project", change: { op: "desk", project: name, on: true } }));
+  if (!readOnly() && spec) items.push(editItem("Remove project", { kind: "project", change: { op: "remove", project: name } }, { danger: true }));
   showMenu(ev, name, items);
 }
 

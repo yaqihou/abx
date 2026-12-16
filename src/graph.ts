@@ -14,6 +14,8 @@ import { HUMAN } from "./types.ts";
  *       upstream: [api]            # app depends on api
  *       label: Storefront          # how monitors show it (the name stays the id)
  *       hue: 210                   # its colour there, 0-359
+ *     workbench:
+ *       desk: true                 # a central desk: may talk to every project
  *     api:
  *       path: ~/dev/api
  *   links:
@@ -23,7 +25,10 @@ import { HUMAN } from "./types.ts";
  * - sessions of the same project may always message each other;
  * - sessions of two projects may message each other, both ways, when one
  *   project is a direct upstream of the other, or a link joins them;
- * - the human is always reachable and can reach everyone.
+ * - the human is always reachable and can reach everyone;
+ * - a desk project (desk: true) is where the human works across projects:
+ *   its sessions and every other project may message each other, with no
+ *   dependency or link. Monitors draw desks apart, above the layers.
  *
  * Layer 2 (session topology inside a project: roles, focus, flows) is
  * runtime state in the broker DB; see src/team.ts.
@@ -42,6 +47,8 @@ export interface ProjectSpec {
   label?: string;
   /** Display colour in monitors: a hue, 0-359. */
   hue?: number;
+  /** A central desk: may message every project (and be messaged by it), outside the dependency layers. */
+  desk?: boolean;
 }
 
 /** What happens to Claude Code's own SendMessage between ABX sessions. */
@@ -65,7 +72,7 @@ export interface Graph {
   warnings: string[];
 }
 
-export type Relation = "self" | "human" | "same-project" | "upstream" | "downstream" | "link" | "open" | "none";
+export type Relation = "self" | "human" | "same-project" | "upstream" | "downstream" | "link" | "desk" | "open" | "none";
 
 export interface Decision {
   allowed: boolean;
@@ -79,6 +86,8 @@ export const DEFAULT_GRAPH_YAML = `# ABX project graph. Edit freely (or use \`ab
 # Sessions in different projects can message each other (both ways) only when
 # one project is a direct upstream of the other, or a link joins them.
 # The human can always reach, and be reached by, every session.
+# A project marked "desk: true" (where you work across projects) may talk with
+# every project, and every project with it.
 #
 # cross_project: dependencies   only along dependency edges and links (default)
 #                open           any project may message any other
@@ -108,6 +117,8 @@ projects: {}
 #  api:
 #    path: ~/dev/api
 #    upstream: [shared]
+#  workbench:
+#    desk: true               # a central desk: talks with every project
 
 links: []
 #  - docs <-> app             # projects that coordinate without a dependency
@@ -210,6 +221,10 @@ export function parseGraph(text: string, source: string | null = null): Graph {
         if (Number.isFinite(h)) g.projects[name]!.hue = ((Math.round(h) % 360) + 360) % 360;
         else warnings.push(`projects.${name}.hue: use a number from 0 to 359 (ignored)`);
       }
+      if (spec.desk != null) {
+        if (typeof spec.desk === "boolean") { if (spec.desk) g.projects[name]!.desk = true; }
+        else warnings.push(`projects.${name}.desk: use true or false (ignored)`);
+      }
     }
   }
 
@@ -266,12 +281,20 @@ export function linksOf(g: Graph, project: string): string[] {
   return [...out].sort();
 }
 
-/** How project `to` relates to project `from`. */
+export const isDesk = (g: Graph, project: string): boolean => !!g.projects[project]?.desk;
+
+/** Desk projects, sorted. */
+export function desksOf(g: Graph): string[] {
+  return Object.values(g.projects).filter((p) => p.desk).map((p) => p.name).sort();
+}
+
+/** How project `to` relates to project `from`. A dependency or link wins over a desk. */
 export function relation(g: Graph, from: string, to: string): Relation {
   if (from === to) return "same-project";
   if (upstreamOf(g, from).includes(to)) return "upstream";
   if (upstreamOf(g, to).includes(from)) return "downstream";
   if (linksOf(g, from).includes(to)) return "link";
+  if (isDesk(g, from) || isDesk(g, to)) return "desk";
   return "none";
 }
 
@@ -291,6 +314,8 @@ export function decide(g: Graph, from: string, to: string): Decision {
       return { allowed: true, rule: `${tp} is downstream of ${fp}`, relation: rel };
     case "link":
       return { allowed: true, rule: `link ${fp} <-> ${tp}`, relation: rel };
+    case "desk":
+      return { allowed: true, rule: `${isDesk(g, fp) ? fp : tp} is a desk: it talks with every project`, relation: rel };
   }
   if (g.cross_project === "open") return { allowed: true, rule: "cross_project: open", relation: "open" };
   return {
@@ -328,7 +353,11 @@ export function relationOp(mine: string, other: string, rel: WantedRelation): Pr
  * human decides.
  */
 export function judgeAgentRelation(g: Graph, mine: string, other: string, rel: WantedRelation): { verdict: "exists" | "apply" | "propose"; why: string } {
-  const cur = relation(g, mine, other);
+  let cur = relation(g, mine, other);
+  if (cur === "desk") {
+    if (rel === "link") return { verdict: "exists", why: `${isDesk(g, mine) ? mine : other} is a desk: it talks with every project, no link needed` };
+    cur = "none";
+  }
   if (cur === rel) return { verdict: "exists", why: `${other} is already ${rel === "link" ? "linked to" : `${rel} of`} ${mine}` };
   if (cur !== "none") return { verdict: "propose", why: `${other} is currently ${cur === "link" ? "linked to" : `${cur} of`} ${mine}; changing an existing relation is the human's call` };
   if (rel === "upstream" && upstreamClosure(g, other).has(mine)) return { verdict: "propose", why: `${other} already depends on ${mine} (indirectly); this would make a cycle` };
@@ -343,6 +372,8 @@ export function reachableProjects(g: Graph, project: string): { project: string;
   for (const u of upstreamOf(g, project)) out.push({ project: u, relation: "upstream" });
   for (const d of downstreamOf(g, project)) out.push({ project: d, relation: "downstream" });
   for (const l of linksOf(g, project)) if (!out.some((x) => x.project === l)) out.push({ project: l, relation: "link" });
+  const desks = isDesk(g, project) ? projectNames(g).filter((p) => p !== project) : desksOf(g).filter((p) => p !== project);
+  for (const d of desks) if (!out.some((x) => x.project === d)) out.push({ project: d, relation: "desk" });
   return out;
 }
 
@@ -460,7 +491,9 @@ export type ProjectOp =
   | { op: "link"; a: string; b: string }
   | { op: "unlink"; a: string; b: string }
   /** How monitors show a project. A field left out stays as it is; null clears it. */
-  | { op: "style"; project: string; label?: string | null; hue?: number | null };
+  | { op: "style"; project: string; label?: string | null; hue?: number | null }
+  /** Make a project a desk (it talks with every project), or an ordinary project again. */
+  | { op: "desk"; project: string; on: boolean };
 
 export function describeOp(c: ProjectOp): string {
   switch (c.op) {
@@ -483,6 +516,8 @@ export function describeOp(c: ProjectOp): string {
       ].filter(Boolean);
       return `show ${c.project} with ${parts.join(", ") || "no change"}`;
     }
+    case "desk":
+      return c.on ? `make ${c.project} a desk (it talks with every project)` : `${c.project} is no longer a desk`;
   }
 }
 
@@ -520,8 +555,10 @@ export function parseProjectOp(x: any): ProjectOp {
       }
       return op;
     }
+    case "desk":
+      return { op: "desk", project: s(x.project, "project"), on: x.on !== false };
     default:
-      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style)`);
+      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style, desk)`);
   }
 }
 
@@ -670,6 +707,14 @@ export function applyProjectOp(file: string, c: ProjectOp): boolean {
       set("hue", c.hue);
       if (changed) saveDoc(file, doc);
       return changed;
+    }
+    case "desk": {
+      checkName(c.project);
+      if (!!g.projects[c.project]?.desk === c.on) return false;
+      const node = ensureProject(doc, c.project);
+      if (c.on) node.set("desk", true); else node.delete("desk");
+      saveDoc(file, doc);
+      return true;
     }
   }
 }

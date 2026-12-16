@@ -87,6 +87,8 @@ export function renderDependencyTree(g: Graph, extra: string[] = [], color = fal
     }
   }
   const out: string[] = [];
+  const desks = names.filter((n) => g.projects[n]?.desk);
+  if (desks.length) out.push(`  ${paint(color, C.bold, "desk:")} ${desks.join(", ")} ${paint(color, C.dim, "(talks with every project)")}`);
   const printed = new Set<string>();
   const walk = (n: string, prefix: string, last: boolean, root: boolean, path: string[]) => {
     const branch = root ? "" : last ? "└─▶ " : "├─▶ ";
@@ -104,7 +106,7 @@ export function renderDependencyTree(g: Graph, extra: string[] = [], color = fal
   // cycles leave nodes without roots
   for (const n of names) if (connected.has(n) && !printed.has(n)) walk(n, "", true, true, []);
   for (const l of g.links) out.push(`  ${l.a} ⇄ ${l.b} ${paint(color, C.dim, "(link)")}`);
-  const alone = names.filter((n) => !connected.has(n) && !g.links.some((l) => l.a === n || l.b === n));
+  const alone = names.filter((n) => !connected.has(n) && !g.projects[n]?.desk && !g.links.some((l) => l.a === n || l.b === n));
   if (alone.length) out.push(`  ${paint(color, C.dim, "no dependencies:")} ${alone.join(", ")}`);
   if (!names.length) out.push(paint(color, C.dim, "  (no projects yet)"));
   return out;
@@ -329,6 +331,8 @@ export function renderContext(ctx: any): string {
       `Upstream: ${ctx.upstream.join(", ") || "none"}. Downstream: ${ctx.downstream.join(", ") || "none"}.` +
       (ctx.links.length ? ` Linked: ${ctx.links.join(", ")}.` : ""),
   );
+  if (ctx.desk) lines.push("This project is a desk: you may message every project, and every project may message you.");
+  else if (ctx.desks?.length) lines.push(`Desk${ctx.desks.length > 1 ? "s" : ""} (may message you, and you them): ${ctx.desks.join(", ")}.`);
   const row = (p: any) =>
     `- ${p.addr}${p.title ? ` ("${p.title}")` : ""}${p.owner ? ` | helper of ${p.owner}` : ""} | ${p.harness} | ${p.status}${p.role ? ` | role: ${p.role}` : ""}${p.focus ? ` | focus: ${p.focus}` : ""}${p.unread ? ` | ${p.unread} unread` : ""}${p.where ? ` | where: ${p.where}` : ""}` +
     (p.dnd ? ` | DO NOT DISTURB${p.dnd_note ? ` (${p.dnd_note})` : ""}: its user is working with it; send it nothing new` : "");
@@ -344,7 +348,7 @@ export function renderContext(ctx: any): string {
   if (other.length) lines.push(`Other flows: ${other.map((f) => `${f.from} → ${f.to} (${f.label})`).join(", ")}.`);
   lines.push("", "Sessions in other projects you may message:");
   if (ctx.reachable.length) {
-    lines.push(...ctx.reachable.map((p: any) => `${row(p)} | ${p.relation === "upstream" ? "upstream project" : p.relation === "downstream" ? "downstream project" : p.relation === "link" ? "linked project" : "open"}`));
+    lines.push(...ctx.reachable.map((p: any) => `${row(p)} | ${p.relation === "upstream" ? "upstream project" : p.relation === "downstream" ? "downstream project" : p.relation === "link" ? "linked project" : p.relation === "desk" ? "desk" : "open"}`));
   } else lines.push("- none running");
   if (ctx.unreachable) lines.push(`(${ctx.unreachable} session(s) in unrelated projects are not reachable.)`);
   lines.push("The human is always reachable as \"human\".");

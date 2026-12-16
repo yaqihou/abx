@@ -14,6 +14,7 @@ import {
   loadGraph,
   projectNames,
   reachableProjects,
+  desksOf,
   splitAddr,
   type Graph,
   type ProjectOp,
@@ -268,6 +269,7 @@ export class Broker {
     if (cur === "upstream") change = { op: "undepend", project: mine, upstream: target };
     else if (cur === "downstream") change = { op: "undepend", project: target, upstream: mine };
     else if (cur === "link") change = { op: "unlink", a: mine, b: target };
+    else if (cur === "desk") return { result: "none", why: `${mine} and ${target} talk because one of them is a desk; only the human can change that (abx project desk <name> --off)` };
     else return { result: "none", why: `${mine} and ${target} are not related` };
     return { result: "proposed", proposal: this.propose(actor, change, reason), change, why: "removing a relation is the human's call" };
   }
@@ -1270,7 +1272,7 @@ export class Broker {
       waits: this.store.openBlocking().map((m) => ({ from: m.from_addr, to: m.to_addr, thread: m.thread_id })),
       traffic_window_s: TRAFFIC_WINDOW_MS / 1000,
       changes: this.store
-        .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "project_style", "proposal"], Date.now() - 24 * 3600 * 1000)
+        .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "project_style", "project_desk", "proposal"], Date.now() - 24 * 3600 * 1000)
         .slice(-20),
       proposals: this.store.listProposals("pending"),
     };
@@ -1298,6 +1300,10 @@ export class Broker {
       upstream: reach.filter((r) => r.relation === "upstream").map((r) => r.project),
       downstream: reach.filter((r) => r.relation === "downstream").map((r) => r.project),
       links: reach.filter((r) => r.relation === "link").map((r) => r.project),
+      /** This project is a desk: it talks with every project. */
+      desk: !!g.projects[project]?.desk,
+      /** Desk projects (other than this one): they may message this project, and it them. */
+      desks: desksOf(g).filter((d) => d !== project),
       cross_project: g.cross_project,
       team: { pattern: team.pattern, flows: team.flows },
       teammates: peers.filter((p) => p.project === project),
