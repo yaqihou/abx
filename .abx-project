@@ -1,0 +1,24 @@
+# ABX project settings for this folder and everything below it.
+# Kept with the project; ABX reads it when a session starts here (or below)
+# and registers the project in your project graph (abx project path).
+# Fields set here win over the graph; leave one out to manage it there.
+# Relations between projects stay in the graph (agents keep them).
+
+# The project's name: its identity in addresses (name/session) and the graph.
+# Change it and the next session that starts here renames the project
+# (relations follow; running sessions keep the old name until they restart).
+name: abx
+
+# How monitors show it: a display name (max 40 characters) and a colour hue (0-359).
+label: "ABX"
+# hue: 210
+
+# desk: true   # a place where you work across projects: it may talk with every project
+
+# Helper sessions started for this project (abx spawn, spawn-peer.sh).
+spawn:
+  # tmux session their windows open in. Default: a tmux session started in this
+  # folder, else one named after the folder, else a new one of that name.
+  # tmux_session: my-project
+  # harness: claude          # claude or codex
+  # args: "--model sonnet"   # extra harness arguments
