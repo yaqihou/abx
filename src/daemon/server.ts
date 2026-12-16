@@ -5,6 +5,8 @@ import { HUMAN, type Message, type Status } from "../types.ts";
 import { decide, describeOp, initGraphFile, parseProjectOp, type ProjectOp } from "../graph.ts";
 import { parseTeamOp } from "../team.ts";
 import { VERSION } from "../version.ts";
+import { spawn } from "node:child_process";
+import { BUILD, SELF_EXE, buildState, diskBuild, isStale } from "../build.ts";
 
 type Json = Record<string, any>;
 
@@ -25,13 +27,21 @@ function errorResponse(e: unknown): Response {
   return json({ error: String((e as any)?.message ?? e), code: "internal" }, 500);
 }
 
+const STARTED = Date.now();
 const STATUSES: Status[] = ["starting", "working", "idle", "blocked", "gone", "unknown"];
 
 export interface RunningServer {
   broker: Broker;
   stop: () => Promise<void>;
   socket: string;
+  /** Requests being answered now, not counting event streams and waits. */
+  busy: () => number;
 }
+
+/** What the daemon says about restarting itself (set by runDaemon; a server started in a test has none). */
+const restart = { auto: false, note: "" };
+/** Requests that stay open by design: they are released on stop, not waited for. */
+const LONG = new Set(["GET /events", "POST /wait"]);
 
 /** Start the HTTP API on the instance's unix socket. */
 export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } = {}): RunningServer {
@@ -50,6 +60,7 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
   const encoder = new TextEncoder();
   const sseClients = new Set<ReadableStreamDefaultController>();
 
+  let inflight = 0;
   const server = Bun.serve({
     unix: p.socket,
     // long-lived event streams and waits
@@ -57,6 +68,17 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
     async fetch(req) {
       const url = new URL(req.url);
       const route = `${req.method} ${url.pathname}`;
+      if (LONG.has(route)) return handle(req, url, route);
+      inflight++;
+      try {
+        return await handle(req, url, route);
+      } finally {
+        inflight--;
+      }
+    },
+  });
+
+  async function handle(req: Request, url: URL, route: string): Promise<Response> {
       let body: Json = {};
       if (req.method === "POST") {
         try {
@@ -68,7 +90,15 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
       try {
         switch (route) {
           case "GET /health":
-            return json({ ok: true, instance: p.instance, pid: process.pid, version: VERSION, graph: p.graph });
+            return json({ ok: true, instance: p.instance, pid: process.pid, version: VERSION, graph: p.graph, started: STARTED, messages: broker.store.messageCount(), ...buildState(), auto_restart: restart.auto, restart_note: restart.note });
+
+          case "GET /system": {
+            const disk = diskBuild();
+            return json({
+              daemon: { pid: process.pid, started: STARTED, version: VERSION, instance: p.instance, exe: BUILD.exe, socket: p.socket, db: p.db, log: p.logFile, ...buildState(disk), auto_restart: restart.auto, restart_note: restart.note, busy: inflight - 1 },
+              shims: broker.shimRows().map((r) => ({ ...r, stale: isStale(r.shim_build, disk.id) })),
+            });
+          }
 
           case "POST /register":
             return json({ session: broker.register(body as any) });
@@ -231,6 +261,9 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
           case "GET /graph":
             return json(broker.view());
 
+          case "GET /traffic":
+            return json({ traffic: broker.traffic(Number(url.searchParams.get("since")) || 0) });
+
           case "POST /context":
             return json(broker.context(String(body.addr)));
 
@@ -282,8 +315,7 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
       } catch (e) {
         return errorResponse(e);
       }
-    },
-  });
+  }
 
   const statusTimer = setInterval(() => {
     try {
@@ -301,6 +333,9 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
     if (stopped) return;
     stopped = true;
     clearInterval(statusTimer);
+    // open waits answer "nothing yet" before the connections go
+    broker.release();
+    await Bun.sleep(30);
     for (const c of sseClients) {
       try {
         c.close();
@@ -312,7 +347,7 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
       unlinkSync(p.socket);
     } catch {}
   }
-  return { broker, stop, socket: p.socket };
+  return { broker, stop, socket: p.socket, busy: () => inflight };
 }
 
 function resolveCaller(broker: Broker, body: Json) {
@@ -355,19 +390,113 @@ export async function runDaemon(): Promise<void> {
       console.error(`abxd lock held by pid ${pid}`);
       process.exit(0);
     }
+    // a lock left by a dead daemon: several starters may take it at once
+    // (every shim tries when the daemon goes away). The last writer keeps it.
     writeFileSync(p.lockFile, String(process.pid));
+    await Bun.sleep(40 + Math.random() * 60);
+    if (!holdsLock(p)) {
+      console.error("abxd: another daemon took the lock");
+      process.exit(0);
+    }
   }
   writeFileSync(p.pidFile, String(process.pid));
-  const srv = startServer(p, { quiet: !process.stderr.isTTY && !process.env.ABX_DEBUG });
-  const cleanup = async () => {
-    await srv.stop();
+  // whatever way the daemon ends (signal, /shutdown, restart), it leaves no lock behind
+  const unlock = () => {
+    if (!holdsLock(p)) return;
     for (const f of [p.lockFile, p.pidFile]) {
       try {
         unlinkSync(f);
       } catch {}
     }
+  };
+  process.on("exit", unlock);
+  const srv = startServer(p, { quiet: !process.stderr.isTTY && !process.env.ABX_DEBUG });
+  const cleanup = async () => {
+    await srv.stop();
     process.exit(0);
   };
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
+  watchBuild(p, srv, unlock);
+}
+
+function holdsLock(p: Paths): boolean {
+  try {
+    return Number(readFileSync(p.lockFile, "utf8").trim()) === process.pid;
+  } catch {
+    return false;
+  }
+}
+
+/** How long a new build must sit unchanged on disk before the daemon moves to it. */
+const SETTLE_MS = Number(process.env.ABX_RESTART_SETTLE_MS ?? 8000);
+
+/**
+ * Keep the daemon on the build that is on disk. When dist/abx is replaced
+ * (a commit's git hook, or `bun run build`), the running daemon would keep
+ * its old code and reject what newer shims and the monitor send. So it checks
+ * every few seconds, and once the new file has settled, runs (`abx version`)
+ * and no request is being answered, it stops, starts the new build and exits.
+ * State is in SQLite; shims reconnect by themselves. ABX_AUTO_RESTART=0 turns
+ * this off (the daemon then only reports that it is behind).
+ */
+function watchBuild(p: Paths, srv: RunningServer, unlock: () => void): void {
+  const exe = SELF_EXE;
+  if (!exe || process.env.ABX_BUILD_FILE) return;
+  restart.auto = process.env.ABX_AUTO_RESTART !== "0";
+  const log = (msg: string) => {
+    try {
+      appendFileSync(p.logFile, `${new Date().toISOString()} ${msg}\n`);
+    } catch {}
+  };
+  let seen = "", since = 0, refused = "", going = false;
+  const timer = setInterval(() => {
+    if (going) return;
+    const disk = diskBuild();
+    if (!isStale(BUILD.id, disk.id)) {
+      seen = "";
+      restart.note = "";
+      return;
+    }
+    if (disk.id !== seen) {
+      seen = disk.id;
+      since = Date.now();
+      log(`a newer build is on disk (${disk.id}); this daemon runs ${BUILD.id}`);
+    }
+    if (!restart.auto) {
+      restart.note = "automatic restart is off (ABX_AUTO_RESTART=0): run abx daemon restart";
+      return;
+    }
+    if (disk.id === refused) return;
+    if (Date.now() - since < SETTLE_MS) {
+      restart.note = "restarting shortly";
+      return;
+    }
+    if (srv.busy() > 0) {
+      restart.note = "waiting for a quiet moment to restart";
+      return;
+    }
+    // never move to a build that does not even start
+    const probe = Bun.spawnSync([exe, "version"], { stdout: "pipe", stderr: "pipe", timeout: 5000 });
+    if (probe.exitCode !== 0) {
+      refused = disk.id;
+      restart.note = "the build on disk does not run (abx version failed): staying on this one";
+      log(`not restarting: the build on disk does not run (${String(probe.stderr ?? "").trim().split("\n").pop() ?? "no output"})`);
+      return;
+    }
+    going = true;
+    clearInterval(timer);
+    log(`restarting into the build on disk (${disk.id})`);
+    void srv.stop().then(() => {
+      unlock();
+      try {
+        const out = openSync(p.logFile, "a");
+        spawn(exe, ["daemon", "run"], { detached: true, stdio: ["ignore", out, out], env: { ...process.env, ABX_INSTANCE: p.instance } }).unref();
+      } catch (e: any) {
+        log(`could not start the new daemon: ${e?.message ?? e} (the next session or abx command starts it)`);
+      }
+      process.exit(0);
+    });
+  }, Number(process.env.ABX_BUILD_POLL_MS ?? 5000));
+  timer.unref?.();
 }

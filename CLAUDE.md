@@ -18,12 +18,13 @@ Other modules:
 | `src/detect/` | Screen rules (adapted from herdr; see NOTICE) |
 | `src/tmux.ts` | tmux wrapper; always targets the session's own server socket |
 | `src/db.ts` | SQLite store |
+| `src/build.ts` | Which build a process runs, and whether the one on disk is newer |
 
 ## Conventions
 
 - Use Bun APIs (`bun:sqlite`, `Bun.serve`, `Bun.spawnSync`, `bun test`). No Node-only dependencies.
 - Run `bun test` and `bun run typecheck` before calling work done.
-- `dist/abx` (what `~/.local/bin/abx` runs) is rebuilt by git hooks after every commit, merge, amend or rebase that touches `src/`, `docs/user-guide.md` or the dependencies (`.githooks/`, `scripts/build-dist.sh`; enabled with `bun run hooks`). Do not rebuild by hand after committing; read the hook's one-line output, and report a failed build. Builds come from HEAD (exported to a scratch folder), never from uncommitted edits: a commit is a deployment. `bun run build` builds HEAD; to try uncommitted work through `~/.local/bin/abx`, `sh scripts/build-dist.sh --working-tree` (the next source commit puts HEAD back). Running processes keep the old binary until restarted: tell the user when `abx web` or the daemon needs a restart.
+- `dist/abx` (what `~/.local/bin/abx` runs) is rebuilt by git hooks after every commit, merge, amend or rebase that touches `src/`, `docs/user-guide.md` or the dependencies (`.githooks/`, `scripts/build-dist.sh`; enabled with `bun run hooks`). Do not rebuild by hand after committing; read the hook's one-line output, and report a failed build. Builds come from HEAD (exported to a scratch folder), never from uncommitted edits: a commit is a deployment. `bun run build` builds HEAD; to try uncommitted work through `~/.local/bin/abx`, `sh scripts/build-dist.sh --working-tree` (the next source commit puts HEAD back). Running processes keep the old binary until restarted. The daemon moves to a new build by itself within seconds (`src/build.ts`, `watchBuild`); `abx web` does not: tell the user when it needs a restart (its System tab and `abx daemon status` show who is behind). Shims get new code when their session restarts.
 - Never type message content into a pane. Nudges are fixed text (`nudgeText`).
 - Keep the MCP tool list small. Every tool costs context in every session.
 - Keep `docs/design.md` in sync with behaviour changes. Live cross-harness checks are in `docs/testing.md`.

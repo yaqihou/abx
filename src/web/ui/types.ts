@@ -40,13 +40,13 @@ export interface Message {
   delivered_via: string | null;
 }
 
-export interface ProjectSpec { name: string; path?: string; upstream: string[] }
+export interface ProjectSpec { name: string; path?: string; upstream: string[]; label?: string; hue?: number }
 export interface Graph {
   cross_project: string;
   projects: Record<string, ProjectSpec>;
   links: { a: string; b: string }[];
 }
-export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string }
+export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string; label?: string | null; hue?: number | null }
 export interface Proposal { id: string; from_addr: string; change: ProjectOp; reason: string | null; created_at: number }
 export interface Change { ts: number; event: string; actor: string | null; detail: any }
 export interface Traffic { from: string; to: string; requests: number; replies: number; notices: number; last: number }
@@ -60,6 +60,43 @@ export interface View {
   waits: { from: string; to: string; thread: string }[];
   changes: Change[];
   proposals: Proposal[];
+}
+
+/** A process of ABX and its build (System tab). */
+export interface Proc {
+  pid: number;
+  started: number;
+  version: string;
+  /** null: a process from before builds were reported. */
+  build: string | null;
+  built: number | null;
+  /** A newer build is on disk than the one this process runs. */
+  stale: boolean;
+  disk_built?: number | null;
+  /** The daemon is too old to report its build. */
+  old?: boolean;
+}
+export interface ShimRow {
+  addr: string;
+  harness: string;
+  status: Status;
+  pane: string | null;
+  agent_pid: number | null;
+  connected: boolean;
+  attached_at: number | null;
+  last_seen: number;
+  push: boolean;
+  shim_pid: number | null;
+  shim_started: number | null;
+  shim_build: string | null;
+  shim_built: number | null;
+  stale: boolean;
+}
+export interface System {
+  web: Proc & { supervised: boolean };
+  daemon: (Proc & { instance?: string; socket?: string; db?: string; log?: string; auto_restart?: boolean; restart_note?: string }) | null;
+  shims: ShimRow[];
+  daemon_error?: string;
 }
 
 export interface AuditRow { seq: number; ts: number; event: string; actor: string | null; detail: any }

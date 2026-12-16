@@ -14,16 +14,26 @@ export function ago(t: number | null | undefined): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
-export const hue = (s: string): number => {
+/** How the user chose to show a project (label, hue), from the project graph. */
+const styles = new Map<string, { label?: string; hue?: number }>();
+export function setProjectStyles(projects: Record<string, { label?: string; hue?: number }>) {
+  styles.clear();
+  for (const [name, p] of Object.entries(projects)) if (p.label || p.hue != null) styles.set(name, { label: p.label, hue: p.hue });
+}
+/** The colour a name gets when none was chosen. */
+export const autoHue = (s: string): number => {
   let h = 0;
   for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return h % 360;
 };
+export const hue = (s: string): number => styles.get(s)?.hue ?? autoHue(s);
 /** `API` for `API-Gateway-Services`; long single words are cut. */
-export const shortName = (p: string): string => {
+export const autoShortName = (p: string): string => {
   const head = p.split("-")[0]!;
   return head.length >= 2 && head.length <= 10 && head !== p ? head : cut(p, 16);
 };
+/** A project's display name: the label the user gave it, else the short form of its name. */
+export const shortName = (p: string): string => styles.get(p)?.label ?? autoShortName(p);
 /** The project part of an address; a bare project name stays itself; "human" has none. */
 export const projOf = (addr: string): string => (addr === "human" ? "" : addr.includes("/") ? addr.slice(0, addr.indexOf("/")) : addr);
 export const nameOf = (addr: string): string => (addr.includes("/") ? addr.slice(addr.indexOf("/") + 1) : "");
@@ -45,6 +55,40 @@ export function setHtml(el: Element, html: string): boolean {
 }
 export const forgetHtml = (el: Element) => htmlCache.delete(el);
 
+const keyed = new WeakMap<Element, Map<string, { el: SVGGElement; html: string }>>();
+/**
+ * Keep the children of an SVG group in step with a keyed list: only an item
+ * whose markup changed is replaced (it keeps its place), so the others keep
+ * their running animations; a new item gets the class "enter".
+ */
+export function syncKeyed(parent: SVGElement, items: { key: string; html: string }[]): Map<string, SVGGElement> {
+  const have = keyed.get(parent) ?? new Map<string, { el: SVGGElement; html: string }>();
+  keyed.set(parent, have);
+  const out = new Map<string, SVGGElement>(), seen = new Set<string>();
+  for (const it of items) {
+    seen.add(it.key);
+    let cur = have.get(it.key);
+    if (!cur || cur.html !== it.html) {
+      const tmp = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      tmp.innerHTML = it.html;
+      const el = tmp.firstElementChild as SVGGElement;
+      if (cur) {
+        const at = cur.el.getAttribute("transform");
+        if (at) el.setAttribute("transform", at);
+        cur.el.replaceWith(el);
+      } else {
+        el.classList.add("enter");
+        parent.appendChild(el);
+      }
+      cur = { el, html: it.html };
+      have.set(it.key, cur);
+    }
+    out.set(it.key, cur.el);
+  }
+  for (const [k, v] of have) if (!seen.has(k)) { v.el.remove(); have.delete(k); }
+  return out;
+}
+
 export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 
 let measure: CanvasRenderingContext2D | null = null;
@@ -64,6 +108,7 @@ export function describeOp(c: any): string {
     case "undepend": return `${c.project} no longer depends on ${c.upstream}`;
     case "link": return `link ${c.a} ⇄ ${c.b}`;
     case "unlink": return `unlink ${c.a} ⇄ ${c.b}`;
+    case "style": return `show ${c.project} ${[c.label === undefined ? "" : c.label === null ? "under its own name" : `as “${c.label}”`, c.hue === undefined ? "" : c.hue === null ? "in its default colour" : "in a new colour"].filter(Boolean).join(", ")}`;
   }
   return JSON.stringify(c);
 }

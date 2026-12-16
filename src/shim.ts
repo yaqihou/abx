@@ -9,7 +9,8 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { api, ApiError, ensureDaemon, readEvents } from "./client.ts";
+import { api, ApiError, ensureDaemon, readEvents, waitForDaemon } from "./client.ts";
+import { BUILD } from "./build.ts";
 import { paths, type Paths } from "./paths.ts";
 import { currentPane, paneInfo } from "./tmux.ts";
 import { frameInbox, frameMessage, TRUST_NOTE } from "./format.ts";
@@ -233,6 +234,10 @@ export async function runShim(): Promise<void> {
     },
   );
 
+  // a tool call made while the daemon restarts waits for it instead of failing
+  waitForDaemon(6000);
+  const shimStarted = Date.now();
+
   async function register(takeover = false, override?: { name?: string }): Promise<Session> {
     await ensureDaemon(p);
     const r = await api<{ session: Session }>(p, "/register", {
@@ -249,6 +254,7 @@ export async function runShim(): Promise<void> {
       push: ident.push,
       temporary: ident.temporary && !override?.name,
       takeover,
+      shim: { pid: process.pid, build: BUILD.id, built: BUILD.built, started: shimStarted },
     });
     me = r.session;
     return me;

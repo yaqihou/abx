@@ -71,6 +71,29 @@ export interface RegisterInput {
   temporary?: boolean;
   /** Previous address of this session (rename): role and focus move along. */
   previous?: string | null;
+  /** The shim process that registers: its pid, build and start time (older shims send none). */
+  shim?: { pid?: number; build?: string; built?: number | null; started?: number } | null;
+}
+
+/** One session's shim, as the daemon sees it (`abx daemon status --shims`, the monitor's System tab). */
+export interface ShimRow {
+  addr: string;
+  harness: Harness;
+  status: Status;
+  pane: string | null;
+  /** The agent (harness) process. */
+  agent_pid: number | null;
+  connected: boolean;
+  /** When its event stream attached to this daemon (ms). */
+  attached_at: number | null;
+  /** The last time the daemon heard from the session (ms). */
+  last_seen: number;
+  push: boolean;
+  shim_pid: number | null;
+  shim_started: number | null;
+  /** null: a shim older than this report. */
+  shim_build: string | null;
+  shim_built: number | null;
 }
 
 export type PeerRow = Session & {
@@ -131,6 +154,10 @@ export class Broker {
   /** Live pane facts, refreshed by pollStatus: the harness's session name and a helper's owner. */
   private meta = new Map<string, { title: string | null; owner: string | null }>();
   private waiters = new Set<() => void>();
+  /** What each shim said about itself when it registered, and when it attached. Memory only: shims register again after a daemon restart. */
+  private shims = new Map<string, { pid: number | null; build: string | null; built: number | null; started: number | null }>();
+  private attachedAt = new Map<string, number>();
+  private closing = false;
   private ticking = false;
   readonly opts: Required<BrokerOptions>;
 
@@ -450,6 +477,11 @@ export class Broker {
       temporary,
     });
     if (inp.previous && inp.previous !== addr) this.store.moveMember(inp.previous, addr, project, name);
+    const sh = inp.shim;
+    if (sh && typeof sh === "object") {
+      const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+      this.shims.set(addr, { pid: num(sh.pid), build: typeof sh.build === "string" ? sh.build.slice(0, 64) : null, built: num(sh.built), started: num(sh.started) });
+    } else this.shims.delete(addr);
     this.store.audit("register", addr, { harness: inp.harness, pane: inp.pane, push: !!inp.push, temporary });
     this.log(`registered ${addr} (${inp.harness}${inp.pane ? `, pane ${inp.pane}` : ""}${inp.push ? ", push" : ""})`);
     return s;
@@ -462,6 +494,7 @@ export class Broker {
 
   attach(addr: string, push: Push): void {
     this.subscribers.set(addr, push);
+    this.attachedAt.set(addr, Date.now());
     this.disconnectedAt.delete(addr);
     this.store.setConnected(addr, true);
     const s = this.store.getSession(addr);
@@ -474,6 +507,7 @@ export class Broker {
   detach(addr: string, push: Push): void {
     if (this.subscribers.get(addr) !== push) return;
     this.subscribers.delete(addr);
+    this.attachedAt.delete(addr);
     this.store.setConnected(addr, false);
     this.disconnectedAt.set(addr, Date.now());
   }
@@ -712,6 +746,8 @@ export class Broker {
     if (!threadId) throw new AbxError("unknown_thread", `no thread ${threadIdIn}`, 404);
     const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 10 * 60 * 1000);
     for (;;) {
+      // the daemon is stopping: answer "nothing yet"; the reply is delivered after the restart
+      if (this.closing) return [];
       const got = this.threadReplies(addr, threadId);
       if (got.length) {
         this.store.markRead(
@@ -1104,6 +1140,11 @@ export class Broker {
   }
 
   /** Everything the graph views need, in one snapshot. */
+  /** Who talked to whom since a time (0: ever). The view itself carries the last 24 h. */
+  traffic(since: number): GraphView["traffic"] {
+    return this.store.traffic(Math.max(0, since));
+  }
+
   view(): GraphView {
     const g = this.graph();
     const sessions = this.peers(null, false);
@@ -1117,7 +1158,7 @@ export class Broker {
       waits: this.store.openBlocking().map((m) => ({ from: m.from_addr, to: m.to_addr, thread: m.thread_id })),
       traffic_window_s: TRAFFIC_WINDOW_MS / 1000,
       changes: this.store
-        .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "proposal"], Date.now() - 24 * 3600 * 1000)
+        .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "project_style", "proposal"], Date.now() - 24 * 3600 * 1000)
         .slice(-20),
       proposals: this.store.listProposals("pending"),
     };
@@ -1147,7 +1188,26 @@ export class Broker {
     };
   }
 
+  /** Every session that is not gone, with what is known of its shim. */
+  shimRows(): ShimRow[] {
+    return this.store.listSessions().filter((s) => s.status !== "gone" || s.connected).map((s) => {
+      const sh = this.shims.get(s.addr);
+      return {
+        addr: s.addr, harness: s.harness, status: s.status, pane: s.pane, agent_pid: s.pid, connected: s.connected,
+        attached_at: this.attachedAt.get(s.addr) ?? null, last_seen: s.last_seen, push: s.push,
+        shim_pid: sh?.pid ?? null, shim_started: sh?.started ?? null, shim_build: sh?.build ?? null, shim_built: sh?.built ?? null,
+      };
+    });
+  }
+
+  /** Before stopping: let open waits return now (empty) instead of failing with the connection. */
+  release(): void {
+    this.closing = true;
+    this.wakeWaiters();
+  }
+
   close(): void {
+    this.closing = true;
     this.store.close();
   }
 }

@@ -69,7 +69,7 @@ You answer proposals with `abx project approve|reject <id>`. They also appear in
 ## 6. You, watching
 
 - `abx web` opens a page on `http://127.0.0.1:7878/` with tabs:
-  - **Graph**: who works with whom; **Live** shows who is talking now, **24 h history** who talked today; drag a project's + onto another to relate them;
+  - **Graph**: who works with whom; **Live** shows who is talking now, **History** who talked in the last day, week or ever; projects stand in layers, upstream first, each a tidy block you can place (or float freely); the **legend** switches kinds of line on and off; isolated projects wait in a drawer, with their sessions; drag a project's + onto another to relate them; give a project its own name and colour;
   - **Sessions** (a table), **Projects** (proposals, relations, a matrix), **Messages** (threads), **Timeline** (what happened when);
   - **Office**: the same as an animated office, with a replay of the last hours;
   - right-click a session to **raise its terminal** (or run `abx raise <addr>`);

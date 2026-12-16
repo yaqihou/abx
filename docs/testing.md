@@ -13,12 +13,28 @@ bun test
 | `test/broker.test.ts` | Registration, naming and project derivation; send, inbox, reply and wait; push delivery; Stop-hook claim; cross-project policy; deadlock, rate and hop limits; project-edit permissions; team roles, `@role`, focus, flows, hub pattern, clear, rename |
 | `test/install.test.ts` | Idempotent and reversible edits of Claude settings, the Codex `notify` line and Codex hooks |
 | `test/web.test.ts` | Web monitor: bundled page and script, icon, help link and user guide (`/guide`, Markdown subset), token route (cross-site and foreign Host refused), read-only and history routes (`since`, audit), edits need token and local origin, raise of an unknown session, read-only mode |
+| `test/layers.test.ts` | Graph tab layers (`src/web/ui/layers.ts`): longest-path layering, linked projects beside their partner, unrelated projects last, dependency circles (reported, back edges, still layered), self-dependencies and unknown names, the starting order |
 | `test/focus.test.ts` | Raise: window-title matching, the awesome Lua (numeric window id only), tmux pane selection and the not-attached note on a private tmux server |
+| `test/build.test.ts` | Builds: which build is behind, `/health` and `/system` after the binary is replaced (shims included), an open wait that ends empty when the daemon stops, a client that waits for a restarting daemon |
 | `test/mcp.test.ts` | Real `abx shim` processes over stdio MCP against a live daemon, in two projects: channel push (`notifications/claude/channel`), inbox, reply, `abx_wait`, context, role and focus, `@role`, team pattern, cross-project denial, dependency proposal, rename |
+
+## Builds and the daemon's own restart (manual)
+
+`test/build.test.ts` covers the build check, the system report, waits that end empty on stop and a client that waits for the daemon. The restart itself needs a compiled binary, so it is checked by hand, never on the user's instance:
+
+1. `bun build --compile src/cli.ts --outfile $E/bin/abx`; `export ABX_HOME=$E/home TMUX= TMUX_PANE= ABX_RESTART_SETTLE_MS=2000 ABX_BUILD_POLL_MS=1000` (empty `TMUX` keeps the scratch daemon away from real panes).
+2. `$E/bin/abx daemon start`, then two shims: `sleep 300 | ABX_HARNESS=generic ABX_NAME=t1 ABX_PROJECT=e2e $E/bin/abx shim &`.
+3. Replace the binary the way the build does (`cp abx abx.new && mv -f abx.new abx`): `abx daemon status` says "BEHIND … restarting shortly", then shows a new pid on the new build; `--shims` shows both shims connected again; one `daemon run` process; the lock holds its pid.
+4. Replace it with a script that exits 1: the daemon stays and says the build on disk does not run. Put a good binary back: it restarts.
+5. `abx daemon restart` five times with the shims attached: always one daemon.
+6. With `ABX_AUTO_RESTART=0` (and no shims, which would start a daemon without it): the daemon reports "BEHIND" and Central Command's summary starts with "Restart needed".
+7. `abx web --no-daemon --port <p>` from the same binary: the System tab shows both cards "behind" and the header chip.
+
+Done on 2026-12-15, all seven as described; no console errors in Chrome.
 
 ## Web monitor against a copy of real data (manual)
 
-To look at the tabs with real history without touching the live daemon: copy the database (`VACUUM INTO`) and `projects.yaml` into a scratch `ABX_HOME`, then start a daemon with tmux off and the web server in one Bun process (`startServer(paths(), { tmux: false })`, `startWeb(paths(), { port })`; `ABX_WEB_DEV=1` rebuilds the page on reload). Messages sent with `ABX_HOME=<scratch> abx send … --as <addr>` then animate in the Office and Graph tabs. Done on 2026-12-15 for every tab, in Chrome.
+To look at the tabs with real history without touching the live daemon: copy the database (`VACUUM INTO`) and `projects.yaml` into a scratch `ABX_HOME`, then start a daemon with tmux off and the web server in one Bun process (`startServer(paths(), { tmux: false })`, `startWeb(paths(), { port })`; `ABX_WEB_DEV=1` rebuilds the page on reload). Messages sent with `ABX_HOME=<scratch> abx send … --as <addr>` then animate in the Office and Graph tabs. Done on 2026-12-15 for every tab, in Chrome. The Graph layouts were checked the same way (layers left to right and top to bottom, free, a dependency circle added to the scratch `projects.yaml`, lines hidden, a project dragged to another lane, collapse all, hide quiet; light and dark). Same day, second round: the legend switches (conversations off and on), History over 1 week, folding a project from its pill, placing a block (anchor saved in `localStorage`, neighbours make room), the drawer (drag a project onto a block, choose "uses", it joins the layers), renaming and recolouring a project from the side panel and with `abx project style`, the travelling dot for a message sent with `abx send --as`, top-to-bottom and free layouts, dark theme; no console errors. The window stayed 900 px wide in that round. Third round (wide window, dark and light): the glass toolbar, legend and drawer, the drawer tree with session names and its right-click menu, blocks settling without overlap after a reload.
 
 ## Live, cross-harness (manual)
 

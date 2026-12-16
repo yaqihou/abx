@@ -7,7 +7,7 @@ const home = mkdtempSync(join(tmpdir(), "abx-web-"));
 process.env.ABX_HOME = home;
 const { paths } = await import("../src/paths.ts");
 const { startServer } = await import("../src/daemon/server.ts");
-const { hostAllowed, startWeb } = await import("../src/web/server.ts");
+const { hostAllowed, parseHosts, startWeb } = await import("../src/web/server.ts");
 
 let srv: Awaited<ReturnType<typeof startServer>>;
 let web: Awaited<ReturnType<typeof startWeb>>;
@@ -53,7 +53,26 @@ describe("web monitor", () => {
     expect(Array.isArray(day.messages)).toBe(true);
     const audit: any = await (await fetch(base + `/api/audit?since=0&events=status,send`)).json();
     expect(Array.isArray(audit.audit)).toBe(true);
+    // the graph's longer history windows
+    const week: any = await (await fetch(base + `/api/traffic?since=${Date.now() - 7 * 86400e3}`)).json();
+    expect(Array.isArray(week.traffic)).toBe(true);
+    const ever: any = await (await fetch(base + "/api/traffic?since=0")).json();
+    expect(Array.isArray(ever.traffic)).toBe(true);
     expect((await fetch(base + "/api/view", { headers: { host: "evil.example" } })).status).toBe(403);
+  });
+
+  test("system report: this monitor, the daemon and its shims", async () => {
+    const s = srv.broker.register({ name: "sys", project: "sysproj", harness: "claude-code", pid: 777, shim: { pid: 778, build: "source", built: null, started: 5 } });
+    const sys: any = await (await fetch(base + "/api/system")).json();
+    expect(sys.web.pid).toBe(process.pid);
+    expect(typeof sys.web.build).toBe("string");
+    expect(sys.web.supervised).toBe(false);
+    // the monitor and the daemon are this one process here: the same build
+    expect(sys.daemon.pid).toBe(process.pid);
+    expect(sys.daemon.build).toBe(sys.web.build);
+    // a shim from a source checkout is never "behind"
+    expect(sys.shims.find((r: any) => r.addr === s.addr)).toMatchObject({ agent_pid: 777, shim_pid: 778, stale: false });
+    expect((await fetch(base + "/api/system", { headers: { host: "evil.example" } })).status).toBe(403);
   });
 
   test("page shell: icon, help link, user guide", async () => {
@@ -108,6 +127,38 @@ describe("web monitor", () => {
     expect(raise.status).toBe(409);
     expect(((await raise.json()) as any).note).toContain("no live session");
     expect((await edit({ kind: "raise", addr: "nobody/here" })).status).toBe(403);
+  });
+
+  test("extra host names (CC_HOSTS): answered, but read-only unless remote edits are on", async () => {
+    expect(parseHosts(" Box.Tail1234.ts.net , https://other.example:8878/x,,bad host")).toEqual(["box.tail1234.ts.net", "other.example"]);
+    expect(hostAllowed("box.tail1234.ts.net:8878", ["box.tail1234.ts.net"])).toBe(true);
+    expect(hostAllowed("evil.example", ["box.tail1234.ts.net"])).toBe(false);
+    const name = "box.tail1234.ts.net";
+    const as = (port: number, path: string, init: RequestInit = {}, host = name) =>
+      fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { ...(init.headers as any), host: `${host}:${port}` } });
+    const srv = await startWeb(paths(), { port: 0, hosts: [name], startDaemon: false });
+    const open = await startWeb(paths(), { port: 0, hosts: [name], remoteEdit: true });
+    try {
+      expect((await as(srv.port!, "/api/view")).status).toBe(200);
+      expect((await as(srv.port!, "/api/view", {}, "evil.example")).status).toBe(403);
+      // another device: no token, edits refused; this machine: a token
+      const remote: any = await (await as(srv.port!, "/api/token")).json();
+      expect(remote).toEqual({ token: "", read_only: true, remote: true });
+      const local: any = await (await fetch(`http://127.0.0.1:${srv.port}/api/token`)).json();
+      expect(local.token.length).toBeGreaterThan(10);
+      const body = JSON.stringify({ kind: "nope" });
+      expect((await as(srv.port!, "/api/edit", { method: "POST", body, headers: { "x-abx-token": local.token } })).status).toBe(405);
+      // a request that claims loopback but was forwarded by a proxy is another device too
+      const fwd = await fetch(`http://127.0.0.1:${srv.port}/api/token`, { headers: { "x-forwarded-for": "100.64.0.9" } });
+      expect(((await fwd.json()) as any).token).toBe("");
+      // --remote-edit: the other device gets the token and may edit
+      const t: any = await (await as(open.port!, "/api/token")).json();
+      expect(t.read_only).toBe(false);
+      expect((await as(open.port!, "/api/edit", { method: "POST", body, headers: { "x-abx-token": t.token } })).status).toBe(400);
+    } finally {
+      srv.stop(true);
+      open.stop(true);
+    }
   });
 
   test("read-only mode refuses edits", async () => {

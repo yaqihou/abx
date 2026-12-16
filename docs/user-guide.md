@@ -18,7 +18,10 @@ while you look at it, and pauses while its browser tab is hidden.
 
 ## The header
 
-- **Tabs**: Graph, Sessions, Projects, Messages, Timeline, Office. Keys `1` to `6`.
+- **Tabs**: Graph, Sessions, Projects, Messages, Timeline, Office, System. Keys `1` to `7`.
+- **Restart needed**: this chip shows when the daemon or the monitor still runs
+  an older build than the one on disk. Click it for the System tab, which says
+  what to do.
 - **Summary chips**: sessions, how many are working, blocked (waiting on you),
   open blocking requests, and proposals waiting for your decision. Click a
   chip to go to the tab that shows them. The page title starts with the
@@ -35,17 +38,70 @@ while you look at it, and pauses while its browser tab is hidden.
 
 ### Graph
 
-Who works with whom. Projects are pills; their sessions are cards around them.
+Who works with whom. Projects are pills; their sessions are cards.
+
+- **Layout** (`Y`): **layers →** puts the projects in bands from left to
+  right, **layers ↓** from top to bottom, **free** lets everything float.
+  In layers, a project that others use comes first ("layer 1 · upstream"), the
+  projects that use it come after it; there are as many layers as the longest
+  chain of dependencies needs. A linked project stands in the band of the
+  project it is linked with.
+- **In layers a project is one block**: the pill on top, its sessions stacked
+  under it. Drag the block (by the pill or a card) along its band; the others
+  make room. A block you placed stays near that place (thicker outline) and
+  gives way less than the others. A crowded band has several lanes: drop a
+  block on another lane and it stays there. Double-click the pill, or
+  right-click → Release, hands it back to the layout; **re-layout** (`R`)
+  forgets every place you chose.
+- **The arrow of a dependency** points from the upstream project to the one
+  that uses it (downstream): the direction changes and notices travel. In
+  layers these arrows run behind the project blocks.
+- **Legend** (top right, `G`): explains the lines, and each row is a switch.
+  Untick **conversation** to hide the purple lines between sessions (and the
+  moving dots); the chips under it choose which messages count (requests,
+  replies, notices). Dependencies, links, open blocking requests, team flows
+  and helper lines have their own switch. Hiding a kind moves nothing. With
+  "hide quiet" on, a session whose only conversations are of a hidden kind
+  counts as quiet.
+- **Live** draws the conversations of the last 10 minutes. **History** draws
+  everyone who talked in the window you choose next to it: 24 hours, 2 days,
+  1 week or all time.
+- **Fold a project**: the small arrow on a pill folds its sessions into the
+  pill and shows them again (also: double-click, right-click, or the button in
+  the side panel). **projects only** (`C`) folds every project, so only the
+  projects and their relations remain; **all sessions** (`E`) shows them again.
+- **Isolated projects** (the tab on the right edge, `D`): projects with no
+  dependency and no link wait in this drawer, off the graph, as a tree: each
+  project with its sessions, their names and status. It works like the graph:
+  click for details, right-click a project or a session for the same actions
+  (raise its terminal, show it in other tabs, copy its address, …),
+  double-click a session to raise its terminal, and drag a project onto a
+  project in the graph to relate the two. Tick "show them on the graph too"
+  to bring them back as a last band.
+- **⚠ dependency circle** appears when projects depend on each other in a
+  circle; those arrows are amber. A dependency means "cannot work without":
+  when one side only notifies the other, click that arrow and choose "make it
+  a link".
+- **Name and colour**: click a project; in the side panel, "shown as" gives it
+  another name in the monitor (Enter saves; empty goes back to the automatic
+  short name) and the dots choose its colour. Both are stored in
+  `projects.yaml` (`label`, `hue`), so every tab and every browser shows them.
+  The project's real name, taken from its folder, stays its identity. From the
+  terminal: `abx project style <name> --label "Central Command" --hue 220`
+  (`--no-label`, `--no-hue` to clear).
+- **What moves**: a working session has a light running round its card and an
+  arc turning round its dot, over a soft glow; a blocked one pulses red; a
+  message of the last 20 seconds travels its line as a dot and rings where it
+  arrives. Point at a project and its dependency arrows run in their
+  direction, upstream to downstream.
 
 - Click a node to select it; the side panel shows its details and messages.
 - Right-click for actions: raise its terminal, show it in other tabs, copy its
   address, end a helper, forget a record.
 - Drag a project's **+** onto another project to relate them (uses, used by,
-  link). Click an arrow, or drag it away, to remove a relation.
-- Double-click a project to collapse or expand its sessions; double-click a
-  pinned node to release it. Wheel to zoom.
-- **Live** draws the conversations of the last 10 minutes; **24 h history**
-  draws everyone who talked in the last day.
+  link). Click an arrow to turn it into a link or remove it; drag it away to
+  remove it.
+- Wheel to zoom; drag the background to pan; `F` fits the graph again.
 
 ### Sessions
 
@@ -78,6 +134,24 @@ The same data as a small animated office: each project is a room, each session
 a person at a desk. **Replay** plays back the last hours at a chosen speed.
 **Anonymize** replaces names and subjects for screenshots.
 
+### System
+
+What runs under the hood, for when something looks out of step.
+
+- **Daemon** and **Monitor**: process id, how long each has run, its version
+  and build. A process keeps the build it started with, so after an update it
+  can be *behind* the build on disk. The daemon moves to a new build by itself
+  within seconds, at a quiet moment. The monitor does not: restart it (in
+  Central Command, or stop `abx web` and start it again).
+- **Shims**: one small helper process per session, started by its harness; it
+  connects the session to the daemon and ends with the session. The table
+  shows the agent's and the shim's process ids, how long the shim has run,
+  whether its link to the daemon is open, when the daemon last heard from the
+  session, and its build. A shim on an *older build* keeps working; it gets
+  new code when its session restarts. *Not connected* is the one to look at.
+
+The same from a terminal: `abx daemon status --shims` (`--json` for scripts).
+
 ## Keyboard shortcuts
 
 Shortcuts are off while you type in a field (except `Esc`). `?` lists the ones
@@ -85,7 +159,7 @@ in force for the current tab.
 
 | Key | Does |
 |---|---|
-| `1` – `6` | Switch tab |
+| `1` – `7` | Switch tab |
 | `←` / `→` | Previous / next tab, when a tab has the focus |
 | `?` | Show the shortcuts |
 | `T` | Change theme: system, light, dark |
@@ -94,10 +168,26 @@ in force for the current tab.
 | `/` | Search (Sessions, Messages) |
 | `j` / `k` | Next / previous row (Sessions, Messages) |
 | `Enter` | Raise the selected session's terminal (Sessions) |
-| `L` / `H` | Live / 24 h history (Graph) |
+| `L` / `H` | Live / history over the chosen window (Graph) |
 | `Q` | Hide quiet sessions (Graph) |
+| `Y` | Layout: layers left to right, top to bottom, free (Graph) |
+| `C` / `E` | Projects only / all sessions (Graph) |
+| `G` | Open or close the legend (Graph) |
+| `D` | Open or close the drawer of isolated projects (Graph) |
 | `F` | Fit the graph in the window (Graph) |
 | `R` | Lay the graph out again (Graph) |
+
+## From other devices, and Central Command
+
+`abx web` listens on this machine only. When Central Command runs it, the
+monitor is also reachable from your other devices under the machine's tailnet
+name. There it is **read-only**: you see everything, but relations, names,
+ending a helper and raising a terminal work only in a browser on the machine
+itself. Start it with `--remote-edit` to allow edits from other devices too.
+
+Central Command shows ABX twice: the monitor as an app (start, stop, logs),
+and the daemon as a service (running or not, sessions, messages). The daemon
+is not started or stopped from there: the first agent session starts it.
 
 ## Where the data lives
 

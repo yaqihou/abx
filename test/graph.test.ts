@@ -166,6 +166,19 @@ describe("project graph editing", () => {
     expect(g.projects.api!.upstream).toEqual([]);
     expect(() => applyProjectOp(file, { op: "depend", project: "a", upstream: "a" })).toThrow();
     expect(() => applyProjectOp(file, { op: "add", project: "bad name" })).toThrow();
+
+    // how monitors show a project: the name stays the identity
+    expect(applyProjectOp(file, parseProjectOp({ op: "style", project: "app", label: "  Store   front ", hue: 210 }))).toBe(true);
+    expect(applyProjectOp(file, { op: "style", project: "app", label: "Store front" })).toBe(false);
+    g = loadGraph(file);
+    expect(g.projects.app).toMatchObject({ label: "Store front", hue: 210, path: join(homedir(), "dev/app") });
+    expect(readFileSync(file, "utf8")).toContain("# ABX project graph");
+    expect(applyProjectOp(file, parseProjectOp({ op: "style", project: "app", label: "", hue: null }))).toBe(true);
+    g = loadGraph(file);
+    expect(g.projects.app!.label).toBeUndefined();
+    expect(g.projects.app!.hue).toBeUndefined();
+    expect(() => parseProjectOp({ op: "style", project: "app", hue: 400 })).toThrow();
+    expect(() => parseProjectOp({ op: "style", project: "app", label: "x".repeat(41) })).toThrow();
     rmSync(dir, { recursive: true, force: true });
   });
 

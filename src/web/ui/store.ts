@@ -3,7 +3,8 @@
  * messages (merged by id), the selection and saved preferences. Views
  * subscribe and re-render from it; only the visible view does real work.
  */
-import type { AuditRow, Edit, Message, Selection, Session, View } from "./types.ts";
+import type { AuditRow, Edit, Message, Selection, Session, System, Traffic, View } from "./types.ts";
+import { setProjectStyles } from "./util.ts";
 
 export const POLL_MS = 1500;
 /** Longest wait between retries while the daemon is unreachable. */
@@ -19,29 +20,53 @@ export interface Prefs {
   sessionsGroup: boolean;
   timelineSpan: number;
   officeNames: "title" | "address";
+  /** Graph: layers left to right, layers top to bottom, or a free force layout. */
+  layout: "lr" | "td" | "free";
+  /** Graph: kinds of line not drawn (dep, link, talk, request, reply, notify, wait, flow, owner). */
+  hideLines: string[];
+  /** Graph: how far back "history" looks, in ms (0: all time). */
+  span: number;
+  legendOpen: boolean;
+  /** Graph: projects with no relation wait in the drawer instead of on the canvas. */
+  shelf: boolean;
+  /** Graph: where the user put a project, per layered layout: its lane and its place along it. */
+  places: { lr: Record<string, { lane: number; at: number }>; td: Record<string, { lane: number; at: number }> };
   /** "system" follows prefers-color-scheme. */
   theme: "system" | "light" | "dark";
 }
 
 const DEFAULT_PREFS: Prefs = {
-  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", theme: "system",
+  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, places: { lr: {}, td: {} }, theme: "system",
 };
 
 function loadPrefs(): Prefs {
   try {
-    return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("abx.web") || "{}") };
+    const p: Prefs = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("abx.web") || "{}") };
+    // nested and list values may be missing or damaged in what an older page stored
+    p.places = { lr: { ...(p.places?.lr ?? {}) }, td: { ...(p.places?.td ?? {}) } };
+    if (!Array.isArray(p.hideLines)) p.hideLines = [];
+    if (!Array.isArray(p.collapsed)) p.collapsed = [];
+    if (typeof p.span !== "number") p.span = DAY_MS;
+    return p;
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...DEFAULT_PREFS, places: { lr: {}, td: {} } };
   }
 }
 
 export const state = {
   token: "",
+  /** The page was opened from another device, where the monitor is read-only. */
+  remote: false,
   view: null as View | null,
   /** Messages of the last 24 h, oldest first. */
   log: [] as Message[],
   /** Status changes (audit "status" events), loaded on demand by the timeline and office. */
   statusLog: [] as AuditRow[],
+  /** Who talked to whom over a window other than the view's 24 h (the graph's longer history). */
+  wide: null as { span: number; traffic: Traffic[]; at: number } | null,
+  /** The processes behind the page (daemon, monitor, shims) and their builds. */
+  system: null as System | null,
+  systemError: "",
   selected: null as Selection,
   prefs: loadPrefs(),
   error: "",
@@ -57,6 +82,8 @@ export const state = {
 
 export const savePrefs = () => localStorage.setItem("abx.web", JSON.stringify(state.prefs));
 export const readOnly = () => !state.token;
+/** Why there are no edits here, in a few words. */
+export const readOnlyWhy = () => (state.remote ? "read-only on this device: edit on the machine that runs abx web" : "read-only monitor: start abx web without --read-only to edit");
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -115,6 +142,22 @@ export async function loadThread(thread: string): Promise<Message[]> {
   return j.messages ?? [];
 }
 
+let wideLoading = false;
+/** Traffic over a longer window (0: all time), refreshed at most every 10 s. */
+export async function loadTraffic(span: number): Promise<void> {
+  if (wideLoading || (state.wide?.span === span && Date.now() - state.wide.at < 10000)) return;
+  wideLoading = true;
+  try {
+    const j = await getJson<{ traffic: Traffic[] }>(`api/traffic?since=${span ? Date.now() - span : 0}`);
+    state.wide = { span, traffic: j.traffic ?? [], at: Date.now() };
+    emit();
+  } catch {
+    /* older daemon: the graph keeps the 24 h it has */
+  } finally {
+    wideLoading = false;
+  }
+}
+
 let statusLoadedAt = 0;
 /** Status changes since a time (refreshed at most every 10 s). */
 export async function loadStatusLog(force = false): Promise<void> {
@@ -128,7 +171,37 @@ export async function loadStatusLog(force = false): Promise<void> {
   }
 }
 
+let systemAt = 0, systemLoading = false;
+/** The process report: every 20 s for the header's warning, at once and often for the System tab. */
+export async function loadSystem(force = false): Promise<void> {
+  if (systemLoading || (!force && Date.now() - systemAt < 20000)) return;
+  systemLoading = true;
+  systemAt = Date.now();
+  try {
+    state.system = await getJson<System>("api/system");
+    state.systemError = "";
+  } catch (e: any) {
+    // abx web itself is older or away: the connection banner covers the second case
+    state.systemError = e?.message ?? String(e);
+  } finally {
+    systemLoading = false;
+  }
+  emit();
+}
+
+/** What is behind the build on disk, in a few words; "" when all is current. */
+export function buildWarning(): string {
+  const s = state.system;
+  if (!s) return "";
+  const out: string[] = [];
+  const d = s.daemon, w = s.web;
+  if (d && (d.old || d.stale || (d.build !== "source" && w.build !== "source" && d.build !== w.build && !w.stale))) out.push("the daemon runs an older build than this page: some edits may fail" + (d.auto_restart && d.stale ? " until it restarts itself" : " (abx daemon restart)"));
+  if (w.stale) out.push("this monitor runs an older build than the one on disk: restart abx web");
+  return out.join("; ");
+}
+
 export async function tick(): Promise<void> {
+  void loadSystem();
   try {
     const first = !loadedDay;
     const [v, l] = await Promise.all([
@@ -136,6 +209,7 @@ export async function tick(): Promise<void> {
       getJson<{ messages: Message[] }>(first ? `api/log?since=${Date.now() - DAY_MS}&limit=3000` : "api/log?limit=200"),
     ]);
     state.view = v;
+    setProjectStyles(v.graph.projects);
     const added = mergeMessages(l.messages ?? []);
     state.fresh = first ? [] : added;
     loadedDay = true;
@@ -153,8 +227,9 @@ let timer = 0;
 let tokenLoaded = false;
 async function loadToken(): Promise<void> {
   try {
-    const t = await getJson<{ token: string }>("api/token");
+    const t = await getJson<{ token: string; remote?: boolean }>("api/token");
     state.token = t.token ?? "";
+    state.remote = !!t.remote;
     tokenLoaded = true;
   } catch {
     /* abx web is unreachable: keep the token we had and try again next time */

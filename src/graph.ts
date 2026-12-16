@@ -12,6 +12,8 @@ import { HUMAN } from "./types.ts";
  *     app:
  *       path: ~/dev/app
  *       upstream: [api]            # app depends on api
+ *       label: Storefront          # how monitors show it (the name stays the id)
+ *       hue: 210                   # its colour there, 0-359
  *     api:
  *       path: ~/dev/api
  *   links:
@@ -36,6 +38,10 @@ export interface ProjectSpec {
   path: string | null; // absolute, ~ expanded
   upstream: string[];
   note?: string;
+  /** Display name in monitors. The key in `projects` stays the identity (addresses use it). */
+  label?: string;
+  /** Display colour in monitors: a hue, 0-359. */
+  hue?: number;
 }
 
 /** What happens to Claude Code's own SendMessage between ABX sessions. */
@@ -107,6 +113,7 @@ links: []
 #  - docs <-> app             # projects that coordinate without a dependency
 `;
 
+const LABEL_MAX = 40;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LINK_RE = /^\s*("?)([^\s"]+)\1\s*(<->|--|->|<-)\s*("?)([^\s"]+)\4\s*$/;
 
@@ -197,6 +204,12 @@ export function parseGraph(text: string, source: string | null = null): Graph {
         upstream: [...new Set(upstream)],
         ...(spec.note ? { note: String(spec.note) } : {}),
       };
+      if (spec.label != null && String(spec.label).trim()) g.projects[name]!.label = String(spec.label).trim().slice(0, LABEL_MAX);
+      if (spec.hue != null) {
+        const h = Number(spec.hue);
+        if (Number.isFinite(h)) g.projects[name]!.hue = ((Math.round(h) % 360) + 360) % 360;
+        else warnings.push(`projects.${name}.hue: use a number from 0 to 359 (ignored)`);
+      }
     }
   }
 
@@ -445,7 +458,9 @@ export type ProjectOp =
   | { op: "depend"; project: string; upstream: string }
   | { op: "undepend"; project: string; upstream: string }
   | { op: "link"; a: string; b: string }
-  | { op: "unlink"; a: string; b: string };
+  | { op: "unlink"; a: string; b: string }
+  /** How monitors show a project. A field left out stays as it is; null clears it. */
+  | { op: "style"; project: string; label?: string | null; hue?: number | null };
 
 export function describeOp(c: ProjectOp): string {
   switch (c.op) {
@@ -461,6 +476,13 @@ export function describeOp(c: ProjectOp): string {
       return `link ${c.a} <-> ${c.b}`;
     case "unlink":
       return `unlink ${c.a} <-> ${c.b}`;
+    case "style": {
+      const parts = [
+        c.label === undefined ? "" : c.label === null ? "label cleared" : `label "${c.label}"`,
+        c.hue === undefined ? "" : c.hue === null ? "colour cleared" : `hue ${c.hue}`,
+      ].filter(Boolean);
+      return `show ${c.project} with ${parts.join(", ") || "no change"}`;
+    }
   }
 }
 
@@ -481,8 +503,25 @@ export function parseProjectOp(x: any): ProjectOp {
     case "link":
     case "unlink":
       return { op: x.op, a: s(x.a, "a"), b: s(x.b, "b") };
+    case "style": {
+      const op: ProjectOp = { op: "style", project: s(x.project, "project") };
+      if (x.label !== undefined) {
+        const label = x.label === null ? "" : String(x.label).replace(/\s+/g, " ").trim();
+        if (label.length > LABEL_MAX) throw new Error(`label is too long (max ${LABEL_MAX})`);
+        op.label = label || null;
+      }
+      if (x.hue !== undefined) {
+        if (x.hue === null || x.hue === "") op.hue = null;
+        else {
+          const h = Number(x.hue);
+          if (!Number.isFinite(h) || h < 0 || h >= 360) throw new Error("hue must be a number from 0 to 359");
+          op.hue = Math.round(h);
+        }
+      }
+      return op;
+    }
     default:
-      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink)`);
+      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style)`);
   }
 }
 
@@ -614,6 +653,21 @@ export function applyProjectOp(file: string, c: ProjectOp): boolean {
     }
     case "unlink": {
       const changed = removeLinks(doc, (a, b) => (a === c.a && b === c.b) || (a === c.b && b === c.a));
+      if (changed) saveDoc(file, doc);
+      return changed;
+    }
+    case "style": {
+      checkName(c.project);
+      const cur = g.projects[c.project];
+      const node = ensureProject(doc, c.project);
+      let changed = false;
+      const set = (key: "label" | "hue", want: string | number | null | undefined) => {
+        if (want === undefined || (cur?.[key] ?? null) === want) return;
+        if (want === null) node.delete(key); else node.set(key, want);
+        changed = true;
+      };
+      set("label", c.label);
+      set("hue", c.hue);
       if (changed) saveDoc(file, doc);
       return changed;
     }

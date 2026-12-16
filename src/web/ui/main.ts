@@ -6,12 +6,13 @@
  *   Messages  conversations by thread
  *   Timeline  what happened when: status bands and messages per session
  *   Office    the same, as a small animated office (projects are teams)
+ *   System    the processes behind it: daemon, monitor, one shim per session
  *
  * The shell around them: header (tabs, summary, connection, theme, shortcuts,
  * guide), the connection banner, the shortcuts overlay and global keys.
  */
 import { hideMenu, setRouter } from "./common.ts";
-import { boot, readOnly, retryNow, savePrefs, select, state, subscribe } from "./store.ts";
+import { boot, buildWarning, readOnly, readOnlyWhy, retryNow, savePrefs, select, state, subscribe } from "./store.ts";
 import { esc, setHtml } from "./util.ts";
 import type { ViewModule } from "./types.ts";
 import { graphView } from "./views/graph.ts";
@@ -20,8 +21,9 @@ import { projectsView } from "./views/projects.ts";
 import { messagesView } from "./views/messages.ts";
 import { timelineView } from "./views/timeline.ts";
 import { officeView } from "./views/office.ts";
+import { systemView } from "./views/system.ts";
 
-const VIEWS: ViewModule[] = [graphView, sessionsView, projectsView, messagesView, timelineView, officeView];
+const VIEWS: ViewModule[] = [graphView, sessionsView, projectsView, messagesView, timelineView, officeView, systemView];
 const roots = new Map<string, HTMLElement>();
 const mounted = new Set<string>();
 let active: ViewModule | null = null;
@@ -139,7 +141,8 @@ function header() {
     st("blocked") ? chip(st("blocked"), "blocked", "var(--blocked)", "sessions waiting on you (Sessions tab)", "sessions") : "",
     v.waits.length ? chip(v.waits.length, "waiting", "var(--wait)", "open blocking requests (Messages tab)", "messages") : "",
     v.proposals.length ? `<button type="button" class="chip warn" data-tab="projects" title="proposals waiting for your decision (Projects tab)">${v.proposals.length} to decide</button>` : "",
-    readOnly() ? `<span class="chip ro" title="started with --read-only: no edits from this page">read-only</span>` : "",
+    buildWarning() ? `<button type="button" class="chip warn" data-tab="system" title="${esc(buildWarning())} (System tab)">restart needed</button>` : "",
+    readOnly() ? `<span class="chip ro" title="${readOnlyWhy()}">read-only</span>` : "",
   ].join(""));
 }
 $id("summary").addEventListener("click", (e) => {
@@ -183,7 +186,7 @@ subscribe(() => {
 
 // ---- shortcuts overlay ----
 const GLOBAL_KEYS: [string, string][] = [
-  ["1 – 6", "switch tab (Graph, Sessions, Projects, Messages, Timeline, Office)"],
+  ["1 – 7", "switch tab (Graph, Sessions, Projects, Messages, Timeline, Office, System)"],
   ["← / →", "previous / next tab, when a tab has the focus"],
   ["?", "show this list"],
   ["T", "change theme: system, light, dark"],

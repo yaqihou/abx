@@ -12,10 +12,11 @@ import { deriveProject, describeOp, downstreamOf, initGraphFile, linksOf, loadGr
 import { describePattern, type TeamState } from "./team.ts";
 import { HUMAN, type Message, type Session } from "./types.ts";
 import { VERSION } from "./version.ts";
+import "./build.ts"; // read this process's build when it starts, before the file on disk can change
 
 const BOOL_FLAGS = new Set([
   "json", "all", "both", "blocking", "follow", "peek", "dry-run", "matrix", "dot", "mermaid", "help", "h",
-  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer",
+  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "central-command", "shims",
 ]);
 
 interface Args {
@@ -67,6 +68,7 @@ Sessions & messages
   log [--thread T] [--addr A] [-n N] [--follow]
   watch [--interval S]               live dashboard (graph + sessions + recent messages)
   web [--port 7878] [--read-only]    monitor in the browser (127.0.0.1); edit the graph there
+      [--no-daemon] [--remote-edit]  under a supervisor: port from $PORT, host names from CC_HOSTS
   raise <addr> [--no-pointer]        focus a session's terminal window (tmux pane, window, mouse)
   end <addr> [--force]               close a helper session (its owner, the helper itself, or you)
   forget <addr>                      drop a session record
@@ -79,6 +81,7 @@ Graph, layer 1: projects (stable; who may talk across projects)
   project undepend <project> <upstream>
   project link <a> <b> | unlink <a> <b>  non-dependency projects that may talk
   project rm <name>
+  project style <name> [--label TEXT | --no-label] [--hue 0-359 | --no-hue]   how monitors show it
   project edit | path | check        the YAML file (abxd reloads it on change)
   project proposals | approve <id> | reject <id>   changes proposed by agents
 
@@ -98,7 +101,7 @@ Views
   graph explain <from> <to>          may <from> message <to>, and why
 
 Daemon & setup
-  daemon start|stop|status|restart|run
+  daemon start|stop|status|restart|run       status --shims: each session's shim (pid, build, connection)
   install claude|codex [--dry-run]  wire the MCP server + hooks into a harness
                                      (claude: also routes native SendMessage, see native_messages; codex: --hooks)
   uninstall claude|codex [--dry-run]
@@ -270,11 +273,22 @@ async function main(argv: string[]): Promise<number> {
 
     case "web": {
       const p = paths();
-      const { startWeb } = await import("./web/server.ts");
-      const port = Number(a.flags.port ?? process.env.ABX_WEB_PORT ?? 7878);
+      const { parseHosts, startWeb, webLog } = await import("./web/server.ts");
+      // --port, then $PORT (set by a supervisor such as Central Command), then ABX_WEB_PORT
+      const port = Number(a.flags.port ?? process.env.PORT ?? process.env.ABX_WEB_PORT ?? 7878);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid port "${a.flags.port ?? process.env.PORT}"`);
       const readOnly = !!a.flags["read-only"];
-      const srv = await startWeb(p, { port, readOnly });
-      console.log(`ABX monitor: http://127.0.0.1:${srv.port}/  (instance ${p.instance}; ${readOnly ? "read-only" : "graph edits enabled"}; ctrl-c to stop)`);
+      const hosts = parseHosts([process.env.CC_HOSTS, typeof a.flags.hosts === "string" ? a.flags.hosts : ""].filter(Boolean).join(","));
+      const srv = await startWeb(p, { port, readOnly, hosts, remoteEdit: !!a.flags["remote-edit"], startDaemon: !a.flags["no-daemon"] });
+      webLog("info", `ABX monitor: http://127.0.0.1:${srv.port}/  (instance ${p.instance}; ${readOnly ? "read-only" : "graph edits enabled"}${hosts.length ? `; also as ${hosts.join(", ")}, ${a.flags["remote-edit"] ? "with edits" : "read-only there"}` : ""}; ctrl-c to stop)`, { port: srv.port, instance: p.instance });
+      // stop cleanly when asked to (a supervisor sends SIGTERM)
+      for (const sig of ["SIGTERM", "SIGINT"] as const) {
+        process.on(sig, () => {
+          webLog("info", `ABX monitor stopping (${sig})`);
+          void srv.stop(true).finally(() => process.exit(0));
+          setTimeout(() => process.exit(0), 1500).unref();
+        });
+      }
       return -1;
     }
 
@@ -397,14 +411,75 @@ async function daemonCmd(sub: string, a: Args): Promise<number> {
     }
     case "status": {
       const h = await health(p);
-      out(!!a.flags.json, h ?? { running: false }, () =>
-        h ? `abxd ${h.version} running: instance ${h.instance}, pid ${h.pid}\n  socket ${p.socket}\n  graph  ${h.graph}\n  db     ${p.db}\n  log    ${p.logFile}` : `abxd not running (instance ${p.instance})`,
-      );
+      if (a.flags["central-command"]) {
+        // the status contract of Central Command (my-apps-cc help services): one JSON document, exit 0
+        console.log(JSON.stringify(await centralStatus(p, h)));
+        return 0;
+      }
+      let sys: any = null;
+      if (h && a.flags.shims) sys = await api(p, "/system").catch(() => null);
+      out(!!a.flags.json, h ? (sys ? { ...h, shims: sys.shims } : h) : { running: false }, () => {
+        if (!h) return `abxd not running (instance ${p.instance})`;
+        const lines = [`abxd ${h.version} running: instance ${h.instance}, pid ${h.pid}${h.started ? `, up ${ago(h.started).replace(" ago", "")}` : ""}`];
+        lines.push(`  build  ${buildLine(h)}`);
+        lines.push(`  socket ${p.socket}`, `  graph  ${h.graph}`, `  db     ${p.db}`, `  log    ${p.logFile}`);
+        if (a.flags.shims) {
+          if (!sys) lines.push("  shims  this daemon is too old to list them: abx daemon restart");
+          else {
+            lines.push("", `${"SESSION".padEnd(44)} ${"AGENT".padStart(8)} ${"SHIM".padStart(8)} ${"CONNECTED".padEnd(10)} ${"HEARD".padEnd(8)} BUILD`);
+            for (const r of sys.shims as any[]) {
+              const build = r.shim_build == null ? "older shim (restart the session to report)" : r.stale ? `behind${r.shim_built ? ` (built ${stamp(r.shim_built)})` : ""}: restart the session` : "current";
+              lines.push(`${String(r.addr).padEnd(44)} ${String(r.agent_pid ?? "-").padStart(8)} ${String(r.shim_pid ?? "-").padStart(8)} ${(r.connected ? (r.attached_at ? ago(r.attached_at).replace(" ago", "") : "yes") : "no").padEnd(10)} ${ago(r.last_seen).replace(" ago", "").padEnd(8)} ${build}`);
+            }
+          }
+        }
+        return lines.join("\n");
+      });
       return h ? 0 : 1;
     }
     default:
       throw new Error("usage: abx daemon start|stop|status|restart|run");
   }
+}
+
+const stamp = (t: number) => new Date(t).toLocaleString([], { hour12: false, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+/** One line on the daemon's build, from /health: current, behind (and what happens next), or unknown. */
+function buildLine(h: any): string {
+  if (h.build === undefined) return "unknown: this daemon is older than the build report (abx daemon restart)";
+  if (h.build === "source") return "running from source";
+  const built = h.built ? `built ${stamp(h.built)}` : h.build;
+  if (!h.stale) return `${built}, same as on disk`;
+  return `${built}; BEHIND the build on disk${h.disk_built ? ` (${stamp(h.disk_built)})` : ""}: ${h.restart_note || "run abx daemon restart"}`;
+}
+
+/** The daemon as Central Command shows it. Only looks: one or two requests on the daemon's own socket. */
+async function centralStatus(p: Paths, h: any | null) {
+  const svc: Record<string, unknown> = { id: "daemon", name: "ABX daemon", description: "Broker for messages between coding-agent sessions" };
+  if (!h) {
+    // not a failure: the first session that starts brings it up
+    return { services: [{ ...svc, state: "sleeping", summary: "Not running; the next agent session starts it", details: { Instance: p.instance, Socket: p.socket } }] };
+  }
+  let v: ViewData | null = null;
+  try {
+    v = await view(p);
+  } catch { /* it answered /health: show what we have */ }
+  const ss = v?.sessions ?? [];
+  const n = (st: string) => ss.filter((s) => s.status === st).length;
+  const working = n("working"), blocked = n("blocked");
+  const proposals = (v as any)?.proposals?.length ?? 0;
+  const parts = [`${ss.length} session${ss.length === 1 ? "" : "s"}`, working ? `${working} working` : "", blocked ? `${blocked} blocked` : "", proposals ? `${proposals} proposal${proposals === 1 ? "" : "s"} waiting` : ""].filter(Boolean);
+  return {
+    services: [{
+      ...svc,
+      state: working ? "busy" : "active",
+      summary: (h.stale ? "Restart needed (newer build on disk). " : "") + (v ? parts.join(", ") : "Running"),
+      pid: h.pid,
+      ...(h.started ? { since: h.started } : {}),
+      ...(typeof h.messages === "number" ? { counters: { messages: h.messages } } : {}),
+      gauges: { sessions: ss.length, working, blocked, "open blocking requests": v?.waits?.length ?? 0, "proposals waiting": proposals },
+      details: { Version: String(h.version), ...(h.build !== undefined ? { Build: buildLine(h) } : {}), Instance: String(h.instance), Projects: String(Object.keys(v?.graph?.projects ?? {}).length), "Project file": String(h.graph), Socket: p.socket },
+    }],
+  };
 }
 
 async function view(p: Paths): Promise<ViewData> {
@@ -441,6 +516,7 @@ async function graphCmd(rest: string[], a: Args): Promise<number> {
     case "check":
     case "link":
     case "unlink":
+    case "style":
     case "proposals":
     case "approve":
     case "reject":
@@ -515,6 +591,17 @@ async function projectCmd(rest: string[], a: Args): Promise<number> {
     case "unlink":
       if (!rest[1] || !rest[2]) throw new Error(`usage: abx project ${sub} <a> <b>`);
       return edit({ op: sub, a: rest[1], b: rest[2] });
+    case "style": {
+      const usage = "usage: abx project style <name> [--label TEXT | --no-label] [--hue 0-359 | --no-hue]";
+      if (!rest[1]) throw new Error(usage);
+      const change: Record<string, unknown> = { op: "style", project: rest[1] };
+      if (typeof a.flags.label === "string") change.label = a.flags.label;
+      else if (a.flags["no-label"]) change.label = null;
+      if (typeof a.flags.hue === "string") change.hue = Number(a.flags.hue);
+      else if (a.flags["no-hue"]) change.hue = null;
+      if (change.label === undefined && change.hue === undefined) throw new Error(usage);
+      return edit(change);
+    }
     case "path":
       console.log(p.graph);
       return 0;

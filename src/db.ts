@@ -575,6 +575,11 @@ export class Store {
     this.db.query(`DELETE FROM teams WHERE project = ?`).run(project);
   }
 
+  /** How many messages the store holds (a counter for status reports). */
+  messageCount(): number {
+    return (this.db.query(`SELECT COUNT(*) AS n FROM messages`).get() as { n: number }).n;
+  }
+
   /** Message counts per directed pair since a time (the observed topology). */
   traffic(since: number): { from: string; to: string; requests: number; replies: number; notices: number; last: number }[] {
     const rows = this.db

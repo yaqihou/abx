@@ -1,5 +1,5 @@
 /** Pieces every tab shares: chips, the context menu, the toast, actions on sessions and projects. */
-import { post, readOnly, select, sessionOf, state, tick } from "./store.ts";
+import { post, readOnly, readOnlyWhy, select, sessionOf, state, tick } from "./store.ts";
 import type { Edit, Message, Session } from "./types.ts";
 import { esc, hue, nameOf, projOf, shortName, STATUS_COLOR } from "./util.ts";
 
@@ -167,6 +167,6 @@ export function relationItems(a: string, b: string): MenuEntry[] {
 }
 
 export function relationMenu(ev: { clientX: number; clientY: number }, a: string, b: string) {
-  if (readOnly()) return toast("read-only monitor: start abx web without --read-only to edit", true);
+  if (readOnly()) return toast(readOnlyWhy(), true);
   showMenu(ev, `${a}  and  ${b}`, relationItems(a, b));
 }
