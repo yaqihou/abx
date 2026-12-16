@@ -14,7 +14,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { deriveProject, expandPath, type Graph } from "./graph.ts";
-import { locate, PROJECT_FILE, realPath, sameDir } from "./location.ts";
+import { locate, PROJECT_FILE, sameDir } from "./location.ts";
 import * as tmux from "./tmux.ts";
 
 export type SpawnHarness = "claude" | "codex";
@@ -64,8 +64,10 @@ export function planSpawn(g: Graph, inp: SpawnInput): SpawnPlan {
   if (!NAME_RE.test(inp.name)) throw new Error(`bad name "${inp.name}" (letters, digits, . _ -)`);
   let dir: string;
   const asPath = expandPath(inp.target);
-  if (isDir(asPath)) dir = realPath(asPath);
-  else if (g.projects[inp.target]?.path && isDir(g.projects[inp.target]!.path!)) dir = realPath(g.projects[inp.target]!.path!);
+  // the folder as given, not its real path: Claude Code remembers trusted
+  // folders by the path they were opened at (~/dev/x, a link, is not ~/sync/dev/x)
+  if (isDir(asPath)) dir = asPath;
+  else if (g.projects[inp.target]?.path && isDir(g.projects[inp.target]!.path!)) dir = g.projects[inp.target]!.path!;
   else throw new Error(`"${inp.target}" is neither a folder nor a declared project with a path`);
 
   const loc = locate(dir);
