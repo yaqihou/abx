@@ -4,7 +4,7 @@ The screen-detection rules in src/detect/rules.ts and the rule model in
 src/detect/engine.ts are adapted from herdr's detection manifests
 (src/detect/manifests/{claude,codex,antigravity}.toml):
 
-  herdr — https://github.com/ogulcancelik/herdr
+  herdr — https://github.com/herdrdev/herdr
   Licensed under the Apache License, Version 2.0
   http://www.apache.org/licenses/LICENSE-2.0
 

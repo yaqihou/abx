@@ -2,7 +2,7 @@
  * Screen-based agent state detection.
  *
  * The rule model follows herdr's detection manifests
- * (https://github.com/ogulcancelik/herdr, Apache-2.0): each rule matches
+ * (https://github.com/herdrdev/herdr, Apache-2.0): each rule matches
  * substrings / regexes against a region of the visible terminal screen or
  * the terminal title, and the highest-priority matching rule decides the
  * state. This is a small re-implementation for tmux panes, not a port of

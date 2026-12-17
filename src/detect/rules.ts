@@ -1,7 +1,7 @@
 /**
  * Per-harness screen rules. Adapted from herdr's detection manifests
  * (src/detect/manifests/{claude,codex,antigravity}.toml,
- * https://github.com/ogulcancelik/herdr, Apache-2.0), simplified and
+ * https://github.com/herdrdev/herdr, Apache-2.0), simplified and
  * rewritten as JavaScript regexes.
  */
 import type { Harness } from "../types.ts";

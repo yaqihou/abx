@@ -232,4 +232,4 @@ bun run typecheck
 
 - The design is in [docs/design.md](docs/design.md).
 - The live, cross-harness test procedure is in [docs/testing.md](docs/testing.md).
-- Screen detection rules are adapted from [herdr](https://github.com/ogulcancelik/herdr) (Apache-2.0); see [NOTICE](NOTICE).
+- Screen detection rules are adapted from [herdr](https://github.com/herdrdev/herdr) (Apache-2.0); see [NOTICE](NOTICE).
