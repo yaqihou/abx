@@ -108,6 +108,16 @@ ${COMMAND_MARK}
 
 The line above is what ABX answered when this session was marked. Tell the user what it says in one short sentence, and do nothing else.
 `,
+    "abx-adopt.md": `---
+description: "ABX: take this helper session over; it becomes yours and nothing closes it (abx end refuses it)"
+allowed-tools: Bash(${abx} adopt:*)
+disable-model-invocation: true
+---
+${COMMAND_MARK}
+!\`${abx} adopt\`
+
+The line above is what ABX answered. Tell the user what it says in one short sentence. From now on you work for the user in this session: do not end it, and do not wait for your former owner to close you.
+`,
   };
 }
 
@@ -160,6 +170,7 @@ the session to load ABX as a channel, which is a research-preview feature:
 and accept the one-time "local development" prompt. Without the flag, messages are still
 delivered: at the end of each turn (Stop hook) or by a short tmux prompt when the session is idle.
 /abx-dnd in a session marks it "do not disturb" for other sessions (/abx-dnd off clears it).
+/abx-adopt in a helper session (one started with abx spawn) takes it over: it becomes yours, and abx end refuses it.
 Name a session with ABX_NAME=<name> (or rename its tmux window). Its project is taken from the repository it runs in, or ABX_PROJECT=<project>.`);
   } else {
     run(["claude", "mcp", "remove", "-s", "user", "abx"], o.dryRun);

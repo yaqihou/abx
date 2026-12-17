@@ -57,4 +57,10 @@ describe("Claude Code slash commands", () => {
     expect(md).toContain("disable-model-invocation: true");
     expect(md).toContain("!`/opt/abx/abx dnd $ARGUMENTS`");
   });
+  test("/abx-adopt runs `abx adopt` on the session itself, and only the user starts it", () => {
+    const md = claudeCommands("/opt/abx/abx")["abx-adopt.md"]!;
+    expect(md).toContain("allowed-tools: Bash(/opt/abx/abx adopt:*)");
+    expect(md).toContain("disable-model-invocation: true");
+    expect(md).toContain("!`/opt/abx/abx adopt`");
+  });
 });

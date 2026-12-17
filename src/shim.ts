@@ -146,7 +146,7 @@ const TOOLS = [
     name: "abx_whoami",
     description:
       "Show or set your own ABX identity: name, role in the team (e.g. reviewer, implementer) and focus (one line on what you are working on now; peers see it). Set focus when you start a new piece of work. " +
-      "dnd marks you \"do not disturb\": set it only when your user asks.",
+      "dnd marks you \"do not disturb\": set it only when your user asks. adopted=true: your user takes you over (you stop being a helper; nothing closes you): set it only when your user says so.",
     inputSchema: {
       type: "object",
       properties: {
@@ -154,6 +154,7 @@ const TOOLS = [
         role: { type: "string", description: 'Your role; "" clears it.' },
         focus: { type: "string", description: 'What you are working on now; "" clears it.' },
         dnd: { type: "boolean", description: "true: other sessions cannot send you requests or notices (they start a helper instead); false clears it." },
+        adopted: { type: "boolean", description: "true: you were a helper and your user took you over; you become their session and your owner no longer ends you." },
       },
     },
   },
@@ -370,12 +371,14 @@ export async function runShim(): Promise<void> {
             if (typeof args[k] === "string") await api(p, "/team/edit", { actor: cur.addr, change: { op: k, target: cur.addr, [k]: args[k] } });
           }
           if (typeof args.dnd === "boolean") await api(p, "/dnd", { actor: cur.addr, on: args.dnd });
+          if (args.adopted === true) await api(p, "/adopt", { actor: cur.addr, target: null });
           const ctx = await api(p, "/context", { addr: cur.addr });
           const m = ctx.me;
           return text(
             `You are ${withTitle(cur.addr, m.title)} (${cur.harness}${cur.pane ? `, tmux pane ${cur.pane}` : ""}) in project ${cur.project}.` +
               (m.title ? ` Peers and the user know you by the name in quotes; your address is ${cur.addr}.` : "") +
               ` Role: ${m.role ?? "none"}. Focus: ${m.focus ?? "none"}.` +
+              (m.owner ? ` You are a helper of ${m.owner}: it, you or the user may end you (abx end).` : "") +
               (m.dnd ? ` Do not disturb: on${m.dnd_note ? ` (${m.dnd_note})` : ""}; other sessions cannot send you requests or notices.` : "") +
               ` Push delivery: ${cur.push ? "on (messages appear as channel events)" : "off (you will be told to call abx_inbox)"}.`,
           );

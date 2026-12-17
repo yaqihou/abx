@@ -141,7 +141,8 @@ export type Edit =
   | { kind: "decide"; id: string; approve: boolean }
   | { kind: "forget"; addr: string }
   | { kind: "end"; addr: string; force?: boolean }
-  | { kind: "dnd"; addr: string; on: boolean };
+  | { kind: "dnd"; addr: string; on: boolean }
+  | { kind: "adopt"; addr: string };
 
 /** One tab of the page. */
 export interface ViewModule {

@@ -129,7 +129,11 @@ export function sessionMenu(ev: MouseEvent, s: Session, extra: MenuEntry[] = [])
     items.push("-");
     items.push(editItem(s.dnd ? "Clear “do not disturb”" : "Mark “do not disturb”", { kind: "dnd", addr: s.addr, on: !s.dnd },
       { hint: s.dnd ? "other sessions may write to it again" : "other sessions cannot send it requests or notices; they start a helper instead (in the session: /abx-dnd)" }));
-    if (s.owner) items.push(editItem("End helper (close its pane)", { kind: "end", addr: s.addr }, { danger: true }));
+    if (s.owner) {
+      items.push(editItem("Take over (make it your session)", { kind: "adopt", addr: s.addr },
+        { hint: `it stops being a helper of ${s.owner}: nothing closes it, abx end refuses it (in the session: /abx-adopt)` }));
+      items.push(editItem("End helper (close its pane)", { kind: "end", addr: s.addr }, { danger: true }));
+    }
     items.push(editItem("Forget the record", { kind: "forget", addr: s.addr }, { danger: true, hint: "it returns if the session is still running" }));
   }
   showMenu(ev, `${s.title ? s.title + " · " : ""}${s.addr}`, items);

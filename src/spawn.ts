@@ -148,8 +148,7 @@ export async function runSpawn(plan: SpawnPlan, brief: string | null, opts: { wa
   const ref = { pane: w.pane, socket: sock };
   // pane options, and the pane id with them: a pane split off this window later is not this helper
   if (plan.owner) {
-    tmux.setPaneOption(ref, tmux.OWNER_OPTION, plan.owner);
-    tmux.setPaneOption(ref, tmux.OWNER_PANE_OPTION, w.pane);
+    tmux.setPaneOwner(ref, plan.owner);
   }
   notes.push(
     `started ${plan.harness} as ${plan.name} (project ${plan.project.name}) in ${plan.dir}, tmux session ${plan.session.name}, pane ${w.pane}${plan.owner ? `, helper of ${plan.owner}` : ""}`,

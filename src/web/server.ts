@@ -65,6 +65,8 @@ export function editRequest(e: any): { path: string; body: Record<string, unknow
       return { path: "/forget", body: { addr: String(e.addr) } };
     case "end":
       return { path: "/end", body: { actor: "human", target: String(e.addr), force: !!e.force } };
+    case "adopt":
+      return { path: "/adopt", body: { actor: "human", target: String(e.addr) } };
     case "dnd":
       return { path: "/dnd", body: { actor: "human", target: String(e.addr), on: !!e.on } };
     default:

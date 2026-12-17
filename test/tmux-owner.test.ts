@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hasTmux, listPanes, paneInfo, relativePlace, type PanePlace } from "../src/tmux.ts";
+import { hasTmux, listPanes, paneInfo, relativePlace, setPaneOwner, type PanePlace } from "../src/tmux.ts";
 
 // a private tmux server: never the user's
 const dir = mkdtempSync(join(tmpdir(), "abx-tmux-"));
@@ -25,6 +25,20 @@ describe.skipIf(!hasTmux())("helper ownership", () => {
     const old = t("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "x", "sleep 30");
     t("set-option", "-w", "-t", old, "@abx_owner", "app/lead");
     expect(paneInfo({ pane: old, socket: sock })!.owner).toBe("");
+  });
+
+  test("abx adopt clears the owner from the pane, or hands it to another", () => {
+    const helper = t("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "y", "sleep 30");
+    const ref = { pane: helper, socket: sock };
+    expect(setPaneOwner(ref, "app/lead")).toBe(true);
+    expect(paneInfo(ref)!.owner).toBe("app/lead");
+    expect(setPaneOwner(ref, "app/desk")).toBe(true);
+    expect(paneInfo(ref)!.owner).toBe("app/desk");
+    expect(setPaneOwner(ref, null)).toBe(true);
+    expect(paneInfo(ref)!.owner).toBe("");
+    expect(t("show-options", "-p", "-t", helper)).not.toContain("@abx_owner");
+    // clearing a pane that has no owner is fine too
+    expect(setPaneOwner(ref, null)).toBe(true);
   });
 });
 

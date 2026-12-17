@@ -218,3 +218,19 @@ export function newWindow(socket: string | null, session: string, name: string, 
 export function setPaneOption(ref: PaneRef, option: string, value: string): boolean {
   return run(ref.socket, ["set-option", "-p", "-t", ref.pane, option, value]).ok;
 }
+
+export function unsetPaneOption(ref: PaneRef, option: string): boolean {
+  return run(ref.socket, ["set-option", "-p", "-u", "-t", ref.pane, option]).ok;
+}
+
+/**
+ * Record a helper's owner on its pane, or clear it (owner null): the pane
+ * becomes the user's. Both options go, so nothing inherited marks it again.
+ */
+export function setPaneOwner(ref: PaneRef, owner: string | null): boolean {
+  if (!owner) {
+    const a = unsetPaneOption(ref, OWNER_OPTION);
+    return unsetPaneOption(ref, OWNER_PANE_OPTION) && a;
+  }
+  return setPaneOption(ref, OWNER_OPTION, owner) && setPaneOption(ref, OWNER_PANE_OPTION, ref.pane);
+}

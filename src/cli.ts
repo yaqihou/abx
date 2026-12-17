@@ -72,6 +72,9 @@ Sessions & messages
       [--no-daemon] [--remote-edit]  under a supervisor: port from $PORT, host names from CC_HOSTS
   raise <addr> [--no-pointer]        focus a session's terminal window (tmux pane, window, mouse)
   end <addr> [--force]               close a helper session (its owner, the helper itself, or you)
+  adopt [<addr>] [--to <owner>]     take a helper over: it becomes your session and abx end refuses it
+                                     (no address in an agent's pane: that session, as /abx-adopt does);
+                                     --to hands it to another session instead
   dnd [on|off] [<addr>] [-m WHY]     do not disturb: other sessions cannot start a thread with it
                                      (in an agent's pane: that session, as /abx-dnd does; else name one)
   forget <addr>                      drop a session record
@@ -333,6 +336,18 @@ async function main(argv: string[]): Promise<number> {
       if (!me && who.pid) throw new Error("abx end: run from an agent session ABX does not know; ask the human to end it");
       const r = await api<{ ended: string; note: string }>(p, "/end", { actor: me?.addr ?? "human", target: rest[0], force: !!a.flags.force });
       out(json, r, () => r.note);
+      return 0;
+    }
+
+    case "adopt": {
+      const p = paths();
+      await client(p);
+      // abx adopt [<addr>] [--to <owner>]: no address = the session this runs in (as /abx-adopt does)
+      const { callerIdent } = await import("./hook.ts");
+      const who = typeof a.flags.as === "string" ? { actor: a.flags.as } : callerIdent();
+      const to = typeof a.flags.to === "string" ? a.flags.to : null;
+      const r = await api<{ addr: string; owner: string | null; changed: boolean; text: string }>(p, "/adopt", { ...who, target: rest[0] ?? null, to });
+      out(json, r, () => r.text);
       return 0;
     }
 

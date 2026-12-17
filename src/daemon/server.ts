@@ -239,6 +239,14 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
             return json(broker.setDnd(actor, body.target ? String(body.target) : null, body.on !== false, body.note ?? null));
           }
 
+          case "POST /adopt": {
+            // like /end: the caller is the session it runs in; an agent process ABX does not know is not the human
+            const self = body.actor ? null : resolveCaller(broker, body);
+            if (!body.actor && !self && body.pid && !body.pane) throw new AbxError("unknown_sender", "run from an agent session ABX does not know; ask the human to do it", 403);
+            const actor = body.actor ? String(body.actor) : self && self.status !== "gone" ? self.addr : HUMAN;
+            return json(broker.adoptSession(actor, body.target ? String(body.target) : null, body.to ? String(body.to) : null));
+          }
+
           case "POST /end":
             return json(broker.endSession(String(body.actor ?? HUMAN), String(body.target), !!body.force));
 

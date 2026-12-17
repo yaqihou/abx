@@ -1397,7 +1397,7 @@ export class Broker {
     const owner = recorded ? this.currentAddr(recorded) : null;
     if (!owner) {
       this.store.audit("end_refused", actor, { addr, why: "not a helper" });
-      throw new AbxError("forbidden", `${addr} is not a helper started with abx spawn; ABX never closes a session it did not start (close it yourself in its terminal)`, 403);
+      throw new AbxError("forbidden", `${addr} is not a helper started with abx spawn (or the user took it over); ABX never closes a user's session (close it yourself in its terminal)`, 403);
     }
     if (actor !== HUMAN && actor !== owner && actor !== addr) {
       this.store.audit("end_refused", actor, { addr, why: "not its owner" });
@@ -1412,6 +1412,69 @@ export class Broker {
     this.store.audit("end", actor, { addr });
     this.log(`${actor} ended ${addr}`);
     return { ended: addr, note: `${addr} ended` };
+  }
+
+  /**
+   * Hand a helper over: to the user (no owner: it becomes a user session,
+   * which ABX never closes) or, with `to`, to another session that then owns
+   * it. The human, its owner and the helper itself may. A session that is
+   * not a helper stays the user's: nothing makes it one. The sessions
+   * concerned (old owner, new owner, the helper) are told, except the one
+   * that asked.
+   */
+  adoptSession(actor: string, target: string | null, toIn: string | null = null): { addr: string; owner: string | null; previous: string | null; changed: boolean; text: string } {
+    if (actor === HUMAN && !target) throw new AbxError("bad_target", "say which session (project/name)");
+    const addr = target ? this.resolveTarget(target, actor === HUMAN ? null : actor) : actor;
+    const s = this.store.getSession(addr);
+    if (!s || addr === HUMAN) throw new AbxError("unknown_recipient", `no session ${addr}`, 404);
+    const recorded = this.metaOf(s).owner;
+    const owner = recorded ? this.currentAddr(recorded) : null;
+    let to: string | null = null;
+    if (toIn && toIn !== HUMAN) {
+      to = this.resolveTarget(toIn, actor === HUMAN ? null : actor);
+      const t = this.store.getSession(to);
+      if (!t || t.status === "gone") throw new AbxError("unknown_recipient", `no live session ${to} to hand ${addr} to`, 404);
+      if (to === addr) throw new AbxError("bad_target", `${addr} cannot own itself`);
+    }
+    if (!owner) {
+      if (to) {
+        this.store.audit("adopt_refused", actor, { addr, to, why: "not a helper" });
+        throw new AbxError("forbidden", `${addr} is a user session, not a helper; ABX does not hand a user's session to another session`, 403);
+      }
+      return { addr, owner: null, previous: null, changed: false, text: `${addr} is already a user session: ABX never closes it.` };
+    }
+    if (actor !== HUMAN && actor !== owner && actor !== addr) {
+      this.store.audit("adopt_refused", actor, { addr, why: "not its owner" });
+      throw new AbxError("forbidden", `${addr} is a helper of ${owner}; only it, the helper itself or the human hands it over`, 403);
+    }
+    if (to === owner) return { addr, owner, previous: owner, changed: false, text: `${addr} is already a helper of ${owner}.` };
+    if (s.status === "gone") throw new AbxError("gone", `${addr} is not running`, 409);
+    if (s.pane && this.opts.tmux && !tmux.setPaneOwner({ pane: s.pane, socket: s.tmux }, to)) {
+      throw new AbxError("tmux", `could not change the owner on ${addr}'s tmux pane ${s.pane}`, 500);
+    }
+    this.meta.set(addr, { title: this.metaOf(s).title, owner: to });
+    this.store.audit("helper_adopted", actor, { addr, from: owner, to });
+    this.log(`${addr}: helper of ${owner} -> ${to ? `helper of ${to}` : "user session"} (by ${actor})`);
+    const by = actor === HUMAN ? "by the user" : actor === addr ? "by the helper itself, at its user's word" : `by ${actor}`;
+    const tell = (who: string, subject: string, body: string) => {
+      if (who === actor || !this.store.getSession(who) || this.store.getSession(who)!.status === "gone") return;
+      try {
+        this.send({ from: HUMAN, to: who, kind: "notify", subject, body });
+      } catch {}
+    };
+    if (to) {
+      tell(owner, `${addr} handed to ${to}`, `Your helper ${this.who(addr)} now belongs to ${to} (handed over ${by}). It is no longer yours: do not end it.`);
+      tell(to, `You now own helper ${addr}`, `${this.who(addr)} is now your helper (handed over ${by}; it was ${owner}'s). End it with \`abx end ${addr}\` when you are done with it.`);
+      tell(addr, `Your owner is now ${to}`, `You are now a helper of ${to} (was ${owner}; ${by}). Send results there.`);
+    } else {
+      tell(owner, `${addr} taken over by the user`, `Your helper ${this.who(addr)} was taken over by the user${actor === HUMAN ? "" : ` (done ${by})`}. It is a user session now: do not end it, and do not send it new work.`);
+      tell(addr, `The user took you over`, `You are no longer a helper of ${owner} (done ${by}): you are your user's session now, and ABX will never close you. Work for the user in this pane.`);
+    }
+    this.kick();
+    const text = to
+      ? `${addr} is now a helper of ${to} (was ${owner}'s).`
+      : `${addr} is now a user session (was a helper of ${owner}): abx end refuses it, and only its user closes it.`;
+    return { addr, owner: to, previous: owner, changed: true, text };
   }
 
   /**
@@ -1627,7 +1690,7 @@ export class Broker {
     const reach = reachableProjects(g, project);
     const mark = this.dndOf(addr);
     return {
-      me: { ...me, role: mine?.role ?? null, focus: mine?.focus ?? null, title: this.titleOf(me), dnd: !!mark, dnd_note: mark?.note ?? null, place: here },
+      me: { ...me, role: mine?.role ?? null, focus: mine?.focus ?? null, title: this.titleOf(me), owner: this.metaOf(me).owner, dnd: !!mark, dnd_note: mark?.note ?? null, place: here },
       project: { name: project, path: g.projects[project]?.path ?? null, declared: !!g.projects[project] },
       upstream: reach.filter((r) => r.relation === "upstream").map((r) => r.project),
       downstream: reach.filter((r) => r.relation === "downstream").map((r) => r.project),

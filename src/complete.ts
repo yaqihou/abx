@@ -42,6 +42,7 @@ export const TREE: Node = {
     web: { desc: "monitor in the browser", flags: { port: ["port", "any"], "read-only": "no graph editing", "no-daemon": "do not start abxd", "remote-edit": "allow editing from the tailnet" } },
     raise: { desc: "focus a session's terminal window", args: ["addr"], flags: { "no-pointer": "leave the mouse alone" } },
     end: { desc: "close a helper session", args: ["addr"], flags: { force: "even if it is not a helper", ...json } },
+    adopt: { desc: "take a helper over (it becomes a user session)", args: ["addr"], flags: { to: ["new owner", "addr"], ...json } },
     dnd: { desc: "do not disturb", args: [["on", "off"], "addr"], flags: { message: ["why", "any"], ...json } },
     forget: { desc: "drop a session record", args: ["addr"], flags: json },
     spawn: {

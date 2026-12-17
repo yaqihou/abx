@@ -126,6 +126,14 @@ describe("shim over MCP", () => {
     expect(got).toContain("answer two");
   });
 
+  test("a helper whose user takes it over: abx_whoami(adopted=true)", async () => {
+    srv.broker.setPaneMeta("web/alice", null, "web/bob");
+    expect(await call(alice, "abx_whoami")).toContain("You are a helper of web/bob");
+    const t = await call(alice, "abx_whoami", { adopted: true });
+    expect(t).not.toContain("helper of");
+    expect(srv.broker.view().sessions.find((s) => s.addr === "web/alice")!.owner).toBeNull();
+  });
+
   test("context, role and focus", async () => {
     const t = await call(bob, "abx_whoami", { role: "reviewer", focus: "reviewing the orders API" });
     expect(t).toContain("Role: reviewer");

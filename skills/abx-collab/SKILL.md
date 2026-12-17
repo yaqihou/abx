@@ -72,6 +72,8 @@ It doesn't accept folder-trust prompts (exit code 3; the brief is not sent): tru
 
 To close a session you started: `abx end <project>/<name>` (shell). It works on helpers only: ABX refuses to close any session it did not start with `abx spawn`, whoever asks. Only its owner, the session itself, or the human may end a helper, and ABX refuses one that is `working` or `blocked` (waiting on the human) unless you pass `--force`. Sessions you started show as `helper of <you>` in `abx_peers`, `abx graph` and the monitor.
 
+When the user takes a helper over ("I'll take it over", "keep it", "it's mine now"), hand it to them instead of ending it: `abx adopt <project>/<name>` (shell; its owner, the helper itself or the human may). It becomes a user session: `abx end` refuses it from then on, and it no longer shows as your helper. Never end, and never send new work to, a session the user has taken over; you get a notice when that happens. If you are the helper and your user tells you they are taking you over, call `abx_whoami(adopted=true)` (or they type `/abx-adopt`); then work for the user and stop waiting to be closed. `abx adopt <addr> --to <session>` hands a helper to another owner instead (only when the user asks).
+
 A good brief says:
 
 - who the new session is (`handoff-x` in project B) and who its counterpart is (`app/x`);

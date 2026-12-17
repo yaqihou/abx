@@ -132,7 +132,7 @@ Who works with whom. Projects are pills; their sessions are cards.
 
 - Click a node to select it; the side panel shows its details and messages.
 - Right-click for actions: raise its terminal, show it in other tabs, copy its
-  address, end a helper, forget a record.
+  address, take a helper over or end it, forget a record.
 - Drag a project's **+** onto another project to relate them (uses, used by,
   link). Click an arrow to turn it into a link or remove it; drag it away to
   remove it.
@@ -153,6 +153,15 @@ A session with the **dnd** tag is marked "do not disturb": its user is
 working in it, so other sessions cannot send it requests or notices (they are
 told to start a helper instead). Set or clear it from the session's menu
 here, or in the session itself with `/abx-dnd` and `/abx-dnd off`.
+
+A session with the **helper** tag was started by another session (`abx
+spawn`), which may close it when its job is done (`abx end`). To keep a helper
+for yourself, **take it over**: choose *Take over* in its menu, type
+`/abx-adopt` in the session itself, tell the agent "you're mine now" (it calls
+`abx_whoami(adopted=true)`), or run `abx adopt <project/name>` in a terminal.
+The helper tag goes away and the session is yours like any other: ABX never
+closes it, and its former owner is told to leave it alone. `abx adopt
+<project/name> --to <session>` hands a helper to another session instead.
 
 ### Projects
 

@@ -350,6 +350,46 @@ describe("helper sessions", () => {
     expect(code(() => b.endSession("app/CC", "app/CC"))).toBe("forbidden");
     expect(b.store.getSession("app/CC")!.status).not.toBe("gone");
   });
+
+  test("the user takes a helper over: it becomes a user session that abx end refuses", () => {
+    reg("CC", "desk");
+    reg("faces", "app");
+    reg("other", "app");
+    b.setPaneMeta("app/faces", "✳ faces", "desk/CC");
+    // only the human, the owner or the helper itself hands it over
+    expect(code(() => b.adoptSession("app/other", "app/faces"))).toBe("forbidden");
+    const r = b.adoptSession("human", "app/faces");
+    expect(b.store.auditSince(["helper_adopted"], 0).length).toBe(1);
+    expect(r).toMatchObject({ addr: "app/faces", owner: null, previous: "desk/CC", changed: true });
+    expect(b.view().sessions.find((s) => s.addr === "app/faces")!.owner).toBeNull();
+    // nobody ends it now, not its former owner, not the human
+    expect(code(() => b.endSession("desk/CC", "app/faces", true))).toBe("forbidden");
+    expect(code(() => b.endSession("human", "app/faces", true))).toBe("forbidden");
+    // the former owner and the helper are told
+    expect(b.store.unread("desk/CC").map((m) => m.subject)).toContain("app/faces taken over by the user");
+    expect(b.store.unread("app/faces").map((m) => m.subject)).toContain("The user took you over");
+    // again: nothing to do; and a user session is never handed to an owner
+    expect(b.adoptSession("human", "app/faces").changed).toBe(false);
+    expect(code(() => b.adoptSession("human", "app/faces", "desk/CC"))).toBe("forbidden");
+  });
+
+  test("a helper adopts itself at its user's word; its owner may hand it to another session", () => {
+    reg("CC", "desk");
+    reg("desk", "desk");
+    reg("faces", "desk");
+    b.setPaneMeta("desk/faces", null, "desk/CC");
+    // the owner hands it to another session, which may then end it; the old owner may not
+    expect(b.adoptSession("desk/CC", "desk/faces", "desk/desk")).toMatchObject({ owner: "desk/desk", previous: "desk/CC", changed: true });
+    expect(b.store.unread("desk/desk").map((m) => m.subject)).toContain("You now own helper desk/faces");
+    expect(b.store.unread("desk/CC").length).toBe(0); // it asked: no notice
+    expect(code(() => b.endSession("desk/CC", "desk/faces"))).toBe("forbidden");
+    expect(code(() => b.adoptSession("desk/CC", "desk/faces"))).toBe("forbidden");
+    // the helper itself, no target named
+    expect(b.adoptSession("desk/faces", null).owner).toBeNull();
+    expect(b.context("desk/faces").me.owner).toBeNull();
+    expect(code(() => b.endSession("desk/desk", "desk/faces"))).toBe("forbidden");
+    expect(code(() => b.adoptSession("human", null))).toBe("bad_target");
+  });
 });
 
 describe("agents maintain the project graph", () => {
