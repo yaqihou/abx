@@ -171,6 +171,8 @@ export async function startWeb(p: Paths, opts: WebOptions) {
               return json({ web, daemon: d, shims: [], ...(d ? {} : { daemon_error: e?.message ?? String(e) }) });
             }
           }
+          case "/api/past":
+            return json(await daemon(`/past?limit=${Math.min(Number(q.get("limit") ?? 300) || 300, 2000)}`));
           case "/api/traffic":
             return json(await daemon(`/traffic?since=${Math.max(0, Number(q.get("since")) || 0)}`));
           case "/api/log": {

@@ -203,7 +203,10 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
             const st = body.status as Status;
             if (st && !STATUSES.includes(st)) throw new AbxError("bad_status", `unknown status ${st}`);
             if (st) broker.reportStatus(s.addr, st, String(body.source ?? "hook"), { hsid: body.hsid, transcript: body.transcript });
-            else broker.store.setHarnessSession(s.addr, body.hsid ?? null, body.transcript ?? null);
+            else {
+              broker.store.setHarnessSession(s.addr, body.hsid ?? null, body.transcript ?? null);
+              if (body.hsid) broker.bindHarnessId(s.addr, String(body.hsid));
+            }
             return json({ ok: true, addr: s.addr });
           }
 
@@ -274,8 +277,14 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
           case "GET /graph":
             return json(broker.view());
 
-          case "GET /traffic":
-            return json({ traffic: broker.traffic(Number(url.searchParams.get("since")) || 0) });
+          case "GET /traffic": {
+            const since = Number(url.searchParams.get("since")) || 0;
+            const traffic = broker.traffic(since);
+            return json({ traffic, past: broker.pastSessions(since, traffic) });
+          }
+
+          case "GET /past":
+            return json({ past: broker.pastList(Math.min(Number(url.searchParams.get("limit") ?? 300) || 300, 2000)) });
 
           case "POST /context":
             return json(broker.context(String(body.addr)));

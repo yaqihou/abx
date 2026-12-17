@@ -1,7 +1,9 @@
 import { Database } from "bun:sqlite";
-import type { Harness, Message, MsgState, Session, Status } from "./types.ts";
+import type { Harness, Identity, Message, MsgState, Session, Status } from "./types.ts";
 import type { Flow, Member, Pattern } from "./team.ts";
 import type { ProjectOp } from "./graph.ts";
+
+export interface Traffic { from: string; to: string; from_sid: string | null; to_sid: string | null; requests: number; replies: number; notices: number; last: number }
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -24,7 +26,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   transcript_path TEXT,
   temporary INTEGER NOT NULL DEFAULT 0,
   registered_at INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL
+  last_seen INTEGER NOT NULL,
+  sid TEXT
 );
 CREATE INDEX IF NOT EXISTS sessions_pane ON sessions(pane);
 CREATE TABLE IF NOT EXISTS messages (
@@ -46,7 +49,9 @@ CREATE TABLE IF NOT EXISTS messages (
   acked_at INTEGER,
   answered_at INTEGER,
   expires_at INTEGER,
-  delivered_via TEXT
+  delivered_via TEXT,
+  from_sid TEXT,
+  to_sid TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_to ON messages(to_addr, state);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
@@ -98,6 +103,22 @@ CREATE TABLE IF NOT EXISTS dnd (
   set_at INTEGER NOT NULL,
   set_by TEXT
 );
+-- one agent conversation, however many addresses it had: the harness's own session id
+-- (Claude Code's session UUID, Codex's thread id), or "r-<hex>" for a run whose id is not known yet
+CREATE TABLE IF NOT EXISTS identities (
+  sid TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  addr TEXT NOT NULL,
+  project TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  handle TEXT,
+  title TEXT,
+  prev_sid TEXT,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS identities_addr ON identities(addr);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
@@ -129,7 +150,29 @@ function toSession(r: Row): Session {
     temporary: !!r.temporary,
     registered_at: r.registered_at,
     last_seen: r.last_seen,
+    sid: r.sid ?? null,
   };
+}
+
+function toIdentity(r: Row): Identity {
+  return {
+    sid: r.sid,
+    kind: r.kind === "harness" ? "harness" : "run",
+    addr: r.addr,
+    project: r.project,
+    harness: r.harness as Harness,
+    handle: r.handle,
+    title: r.title,
+    prev_sid: r.prev_sid,
+    first_seen: r.first_seen,
+    last_seen: r.last_seen,
+    ended_at: r.ended_at,
+  };
+}
+
+/** A new run id: an identity for a session whose harness id is not known (yet). */
+export function newRunId(): string {
+  return "r-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 }
 
 function toMessage(r: Row): Message {
@@ -153,7 +196,109 @@ function toMessage(r: Row): Message {
     answered_at: r.answered_at,
     expires_at: r.expires_at,
     delivered_via: r.delivered_via,
+    from_sid: r.from_sid ?? null,
+    to_sid: r.to_sid ?? null,
   };
+}
+
+/**
+ * Databases from before identities: rebuild each conversation from the audit
+ * log. A run of an address starts at a register while none is open and ends
+ * when its session went gone; a moved session (session_moved) carries its run
+ * to the new address. The last run of an address takes the harness id its
+ * session reported, and runs with the same harness id are one identity. Every
+ * message gets the runs of both ends at the time it was sent.
+ */
+function backfillIdentities(db: Database): void {
+  const sessions = db.query(`SELECT * FROM sessions`).all() as Row[];
+  if (!sessions.length) return;
+  interface Run { sid: string | null; segs: Seg[] }
+  interface Seg { addr: string; start: number; end: number | null; run: Run }
+  const runs: Run[] = [];
+  const segsOf = new Map<string, Seg[]>();
+  const open = new Map<string, Seg>();
+  const inherit = new Map<string, Run>();
+  const begin = (addr: string, ts: number, run?: Run) => {
+    const r = run ?? { sid: null, segs: [] };
+    if (!run) runs.push(r);
+    const seg: Seg = { addr, start: ts, end: null, run: r };
+    r.segs.push(seg);
+    segsOf.set(addr, [...(segsOf.get(addr) ?? []), seg]);
+    open.set(addr, seg);
+  };
+  const finish = (addr: string, ts: number) => {
+    const seg = open.get(addr);
+    if (seg) { seg.end = ts; open.delete(addr); }
+  };
+  const events = db.query(`SELECT ts, event, actor, detail FROM audit WHERE event IN ('register','status','session_moved') ORDER BY seq`).all() as Row[];
+  for (const e of events) {
+    const addr = e.actor as string | null;
+    if (!addr) continue;
+    let d: any = null;
+    try { d = JSON.parse(e.detail); } catch { /* no detail */ }
+    if (e.event === "register") {
+      if (!open.has(addr)) begin(addr, e.ts, inherit.get(addr));
+      inherit.delete(addr);
+    } else if (e.event === "session_moved") {
+      const from = String(d?.from ?? "");
+      const seg = open.get(from);
+      if (seg) { finish(from, e.ts); inherit.set(addr, seg.run); }
+    } else if (d?.status === "gone") finish(addr, e.ts);
+  }
+  const byAddr = new Map(sessions.map((s) => [s.addr as string, s]));
+  for (const s of sessions) {
+    if (!segsOf.get(s.addr)?.length) begin(s.addr, s.registered_at);
+    const last = segsOf.get(s.addr)!.at(-1)!;
+    if (s.status === "gone" && last.end == null) last.end = s.last_seen;
+    if (s.harness_session_id && !last.run.sid) last.run.sid = s.harness_session_id;
+  }
+  for (const r of runs) if (!r.sid) r.sid = newRunId();
+  const titleQ = db.query(`SELECT name FROM native_names WHERE addr = ? AND seen_at >= ? AND seen_at <= ? ORDER BY seen_at DESC LIMIT 1`);
+  const ids = new Map<string, Identity>();
+  for (const r of runs) {
+    const first = Math.min(...r.segs.map((g) => g.start));
+    const lastSeg = r.segs.reduce((a, b) => (b.start >= a.start ? b : a));
+    const s = byAddr.get(lastSeg.addr);
+    const end = lastSeg.end ?? (s && s.status === "gone" ? s.last_seen : null);
+    const title = (titleQ.get(lastSeg.addr, lastSeg.start, end ?? Number.MAX_SAFE_INTEGER) as Row | null)?.name ?? null;
+    const next: Identity = {
+      sid: r.sid!,
+      kind: r.sid!.startsWith("r-") ? "run" : "harness",
+      addr: lastSeg.addr,
+      project: s?.project ?? lastSeg.addr.split("/")[0]!,
+      harness: (s?.harness ?? "generic") as Harness,
+      handle: s?.name ?? lastSeg.addr.split("/").slice(1).join("/"),
+      title,
+      prev_sid: null,
+      first_seen: first,
+      last_seen: end ?? s?.last_seen ?? first,
+      ended_at: end,
+    };
+    const cur = ids.get(next.sid);
+    if (!cur) ids.set(next.sid, next);
+    else {
+      const later = next.last_seen >= cur.last_seen ? next : cur;
+      ids.set(next.sid, { ...later, first_seen: Math.min(cur.first_seen, next.first_seen), title: later.title ?? cur.title });
+    }
+  }
+  const ins = db.query(
+    `INSERT OR REPLACE INTO identities (sid,kind,addr,project,harness,handle,title,prev_sid,first_seen,last_seen,ended_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  );
+  for (const i of ids.values()) ins.run(i.sid, i.kind, i.addr, i.project, i.harness, i.handle, i.title, i.prev_sid, i.first_seen, i.last_seen, i.ended_at);
+  const setSid = db.query(`UPDATE sessions SET sid = ? WHERE addr = ?`);
+  for (const [addr, segs] of segsOf) setSid.run(segs.at(-1)!.run.sid, addr);
+  // the run of an address when a message was sent: the latest one started by then (a second of slack)
+  const at = (addr: string, ts: number): string | null => {
+    const segs = segsOf.get(addr);
+    if (!segs) return null;
+    let best: Seg | null = null;
+    for (const g of segs) if (g.start <= ts + 1000) best = g;
+    return (best ?? segs[0]!).run.sid;
+  };
+  const setMsg = db.query(`UPDATE messages SET from_sid = ?, to_sid = ? WHERE id = ?`);
+  for (const m of db.query(`SELECT id, from_addr, to_addr, created_at FROM messages`).all() as Row[]) {
+    setMsg.run(at(m.from_addr, m.created_at), at(m.to_addr, m.created_at), m.id);
+  }
 }
 
 export interface Proposal {
@@ -175,6 +320,21 @@ export class Store {
     const cols = this.db.query(`PRAGMA table_info(sessions)`).all() as Row[];
     if (cols.some((c) => c.name === "mission")) this.db.exec(`ALTER TABLE sessions RENAME COLUMN mission TO project`);
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Columns added after a table was first made, and the data they need (PRAGMA user_version counts the steps). */
+  private migrate(): void {
+    const has = (table: string, col: string) => (this.db.query(`PRAGMA table_info(${table})`).all() as Row[]).some((c) => c.name === col);
+    if (!has("sessions", "sid")) this.db.exec(`ALTER TABLE sessions ADD COLUMN sid TEXT`);
+    if (!has("messages", "from_sid")) this.db.exec(`ALTER TABLE messages ADD COLUMN from_sid TEXT`);
+    if (!has("messages", "to_sid")) this.db.exec(`ALTER TABLE messages ADD COLUMN to_sid TEXT`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS messages_from_sid ON messages(from_sid); CREATE INDEX IF NOT EXISTS messages_to_sid ON messages(to_sid);`);
+    const version = (this.db.query(`PRAGMA user_version`).get() as Row).user_version as number;
+    if (version < 1) {
+      this.db.transaction(() => backfillIdentities(this.db))();
+      this.db.exec(`PRAGMA user_version = 1`);
+    }
   }
 
   close(): void {
@@ -255,6 +415,10 @@ export class Store {
     this.db
       .query(`UPDATE sessions SET status = ?, status_source = ?, status_at = ?, last_seen = ? WHERE addr = ?`)
       .run(status, source, now, now, addr);
+    if (cur.sid && (status === "gone") !== (cur.status === "gone")) {
+      // the conversation ends with its agent, and goes on when the session comes back
+      this.db.query(`UPDATE identities SET ended_at = ?, last_seen = ? WHERE sid = ?`).run(status === "gone" ? now : null, now, cur.sid);
+    }
     return cur.status !== status;
   }
 
@@ -304,9 +468,10 @@ export class Store {
     this.db
       .query(
         `INSERT INTO messages (id,thread_id,reply_to,from_addr,to_addr,kind,blocking,subject,body,refs,hop,state,
-           created_at,notified_at,read_at,acked_at,answered_at,expires_at,delivered_via)
+           created_at,notified_at,read_at,acked_at,answered_at,expires_at,delivered_via,from_sid,to_sid)
          VALUES ($id,$thread_id,$reply_to,$from,$to,$kind,$blocking,$subject,$body,$refs,$hop,$state,
-           $created_at,NULL,NULL,NULL,NULL,$expires_at,NULL)`,
+           $created_at,NULL,NULL,NULL,NULL,$expires_at,NULL,
+           (SELECT sid FROM sessions WHERE addr = $from),(SELECT sid FROM sessions WHERE addr = $to))`,
       )
       .run({
         $id: m.id,
@@ -617,16 +782,103 @@ export class Store {
   }
 
   /** Message counts per directed pair since a time (the observed topology). */
-  traffic(since: number): { from: string; to: string; requests: number; replies: number; notices: number; last: number }[] {
+  traffic(since: number): Traffic[] {
     const rows = this.db
       .query(
-        `SELECT from_addr, to_addr,
+        `SELECT from_addr, to_addr, from_sid, to_sid,
            SUM(kind = 'request') AS requests, SUM(kind = 'reply') AS replies, SUM(kind = 'notify') AS notices,
            MAX(created_at) AS last
-         FROM messages WHERE created_at >= ? GROUP BY from_addr, to_addr ORDER BY last DESC`,
+         FROM messages WHERE created_at >= ? GROUP BY from_addr, to_addr, from_sid, to_sid ORDER BY last DESC`,
       )
       .all(since) as Row[];
-    return rows.map((r) => ({ from: r.from_addr, to: r.to_addr, requests: r.requests, replies: r.replies, notices: r.notices, last: r.last }));
+    return rows.map((r) => ({ from: r.from_addr, to: r.to_addr, from_sid: r.from_sid, to_sid: r.to_sid, requests: r.requests, replies: r.replies, notices: r.notices, last: r.last }));
+  }
+
+  // ---------- identities ----------
+
+  getIdentity(sid: string): Identity | null {
+    const r = this.db.query(`SELECT * FROM identities WHERE sid = ?`).get(sid) as Row | null;
+    return r ? toIdentity(r) : null;
+  }
+
+  identitiesBySid(sids: string[]): Identity[] {
+    if (!sids.length) return [];
+    const out: Identity[] = [];
+    for (let i = 0; i < sids.length; i += 500) {
+      const part = sids.slice(i, i + 500);
+      out.push(...(this.db.query(`SELECT * FROM identities WHERE sid IN (${part.map(() => "?").join(",")})`).all(...part) as Row[]).map(toIdentity));
+    }
+    return out;
+  }
+
+  /** Identities no live session holds, the latest first. */
+  pastIdentities(limit = 300): Identity[] {
+    return (
+      this.db
+        .query(`SELECT * FROM identities WHERE sid NOT IN (SELECT sid FROM sessions WHERE sid IS NOT NULL AND status != 'gone') ORDER BY last_seen DESC LIMIT ?`)
+        .all(limit) as Row[]
+    ).map(toIdentity);
+  }
+
+  /** Messages sent and received per identity since a time. */
+  identityCounts(since: number): Map<string, { sent: number; recv: number; last: number }> {
+    const out = new Map<string, { sent: number; recv: number; last: number }>();
+    const rows = this.db
+      .query(
+        `SELECT sid, SUM(sent) AS sent, SUM(recv) AS recv, MAX(last) AS last FROM (
+           SELECT from_sid AS sid, COUNT(*) AS sent, 0 AS recv, MAX(created_at) AS last FROM messages WHERE created_at >= ?1 AND from_sid IS NOT NULL GROUP BY from_sid
+           UNION ALL
+           SELECT to_sid AS sid, 0, COUNT(*), MAX(created_at) FROM messages WHERE created_at >= ?1 AND to_sid IS NOT NULL GROUP BY to_sid
+         ) GROUP BY sid`,
+      )
+      .all(since) as Row[];
+    for (const r of rows) out.set(r.sid, { sent: r.sent, recv: r.recv, last: r.last });
+    return out;
+  }
+
+  addIdentity(i: Omit<Identity, "first_seen" | "last_seen" | "ended_at">): void {
+    const now = Date.now();
+    this.db
+      .query(
+        `INSERT INTO identities (sid,kind,addr,project,harness,handle,title,prev_sid,first_seen,last_seen,ended_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL)
+         ON CONFLICT(sid) DO UPDATE SET addr=excluded.addr, project=excluded.project, last_seen=excluded.last_seen, ended_at=NULL`,
+      )
+      .run(i.sid, i.kind, i.addr, i.project, i.harness, i.handle, i.title, i.prev_sid, now, now);
+  }
+
+  updateIdentity(sid: string, patch: Partial<Pick<Identity, "addr" | "project" | "handle" | "title" | "ended_at" | "last_seen">>): void {
+    const keys = Object.keys(patch) as (keyof typeof patch)[];
+    if (!keys.length) return;
+    this.db.query(`UPDATE identities SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE sid = ?`).run(...keys.map((k) => patch[k] ?? null), sid);
+  }
+
+  setSessionSid(addr: string, sid: string): void {
+    this.db.query(`UPDATE sessions SET sid = ? WHERE addr = ?`).run(sid, addr);
+  }
+
+  /** A run learned its harness id: the identity takes it, and so do its messages and its session. */
+  renameIdentity(from: string, to: string): void {
+    this.db.transaction(() => {
+      this.db.query(`UPDATE identities SET sid = ?, kind = 'harness' WHERE sid = ?`).run(to, from);
+      this.retargetSid(from, to);
+    })();
+  }
+
+  /** A run turned out to continue a known conversation: its messages join that one, and the run is dropped. */
+  mergeIdentity(from: string, into: string): void {
+    this.db.transaction(() => {
+      const f = this.getIdentity(from);
+      if (f) this.db.query(`UPDATE identities SET first_seen = MIN(first_seen, ?) WHERE sid = ?`).run(f.first_seen, into);
+      this.db.query(`DELETE FROM identities WHERE sid = ?`).run(from);
+      this.retargetSid(from, into);
+    })();
+  }
+
+  private retargetSid(from: string, to: string): void {
+    this.db.query(`UPDATE messages SET from_sid = ? WHERE from_sid = ?`).run(to, from);
+    this.db.query(`UPDATE messages SET to_sid = ? WHERE to_sid = ?`).run(to, from);
+    this.db.query(`UPDATE sessions SET sid = ? WHERE sid = ?`).run(to, from);
+    this.db.query(`UPDATE identities SET prev_sid = ? WHERE prev_sid = ?`).run(to, from);
   }
 
   // ---------- audit ----------

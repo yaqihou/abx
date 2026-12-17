@@ -16,7 +16,7 @@ import "./build.ts"; // read this process's build when it starts, before the fil
 
 const BOOL_FLAGS = new Set([
   "json", "all", "both", "blocking", "follow", "peek", "dry-run", "matrix", "dot", "mermaid", "help", "h",
-  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "central-command", "shims", "off", "stdin",
+  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "central-command", "shims", "off", "stdin", "past",
 ]);
 
 interface Args {
@@ -62,6 +62,7 @@ Usage: abx <command> [options]          (global: --instance NAME, --json)
 
 Sessions & messages
   ls [--all]                         sessions with harness, status, pane, unread
+  ls --past [--limit N]              ended sessions (conversations), latest first
   send <to> <subject> [-m BODY] [--kind request|notify] [--ref R]... [--blocking] [--as ADDR]
   reply <thread> -m BODY [--as ADDR]
   inbox [--as ADDR] [--peek]         read messages (default: the human's inbox)
@@ -87,6 +88,7 @@ Graph, layer 1: projects (stable; who may talk across projects)
                                      tmux session) and register it in the graph
   project sync [<dir>]               apply the folder's .abx-project to the graph now
   project rename <name> <new>        rename a project in the graph (relations follow)
+  project merge <old> <into>         <old> is <into> under an earlier name: its relations and history join <into>
   project add <name> [--path P] [--upstream a,b]
   project depend <project> <upstream>    <project> depends on <upstream>
   project undepend <project> <upstream>
@@ -194,6 +196,16 @@ async function main(argv: string[]): Promise<number> {
     case "ls": {
       const p = paths();
       await client(p);
+      if (a.flags.past) {
+        // ended conversations, under their short name (handle·tag), latest first
+        const r = await api<{ past: any[] }>(p, `/past?limit=${Number(a.flags.limit) || 50}`);
+        out(json, r.past, () => {
+          if (!r.past.length) return "No past sessions yet.";
+          const head = ["SESSION".padEnd(20), "PROJECT".padEnd(22), "LAST ADDRESS".padEnd(28), "ENDED".padStart(5), "MSGS".padStart(5), "TITLE"].join(" ");
+          return [head, ...r.past.map((x) => [`${x.handle ?? "?"}·${x.tag}`.padEnd(20), String(x.project).padEnd(22), String(x.addr).padEnd(28), ago(x.ended_at ?? x.last_seen).padStart(5), String(x.sent + x.recv).padStart(5), x.title ?? ""].join(" "))].join("\n");
+        });
+        return 0;
+      }
       const r = await api<{ peers: (Session & { unread: number })[] }>(p, "/peers", { addr: null, all: !!a.flags.all });
       const list = r.peers;
       out(json, list, () => {
@@ -634,6 +646,9 @@ async function projectCmd(rest: string[], a: Args): Promise<number> {
     case "rename":
       if (!rest[1] || !rest[2]) throw new Error("usage: abx project rename <name> <new-name>");
       return edit({ op: "rename", project: rest[1], to: rest[2] });
+    case "merge":
+      if (!rest[1] || !rest[2]) throw new Error("usage: abx project merge <old-name> <into>");
+      return edit({ op: "merge", project: rest[1], into: rest[2] });
     case "add": {
       const name = rest[1];
       if (!name) throw new Error("usage: abx project add <name> [--path P] [--upstream a,b]");

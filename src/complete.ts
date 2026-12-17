@@ -29,7 +29,7 @@ const dry: Record<string, Flag> = { "dry-run": "show what would change" };
 export const TREE: Node = {
   flags: { instance: ["ABX instance", "any"], ...json },
   subs: {
-    ls: { desc: "sessions with harness, status, pane, unread", flags: { all: "also gone sessions", ...json } },
+    ls: { desc: "sessions with harness, status, pane, unread", flags: { all: "also gone sessions", past: "ended sessions (conversations)", limit: ["how many (--past)", "any"], ...json } },
     send: {
       desc: "send a message",
       args: ["addr", "any"],
@@ -59,6 +59,7 @@ export const TREE: Node = {
         init: { desc: "write the folder's .abx-project", args: ["dirs"], flags: { name: ["project name", "any"], label: ["display label", "any"], hue: ["0-359", "any"], session: ["helper tmux session", "any"], force: "overwrite", ...dry } },
         sync: { desc: "apply the folder's .abx-project now", args: ["dirs"] },
         rename: { desc: "rename a project", args: ["project", "any"] },
+        merge: { desc: "merge an earlier name of a project into it", args: ["project", "project"] },
         add: { desc: "add a project", args: ["any"], flags: { path: ["its folder", "dirs"], upstream: ["upstream projects, comma-separated", "project"] } },
         depend: { desc: "<project> depends on <upstream>", args: ["project", "project"] },
         undepend: { desc: "drop a dependency", args: ["project", "project"] },

@@ -32,6 +32,40 @@ export interface Session {
   temporary: boolean;
   registered_at: number;
   last_seen: number;
+  /** The conversation that holds this address now (see Identity); null until registered. */
+  sid?: string | null;
+}
+
+/**
+ * One agent conversation across its addresses and restarts: the harness's own
+ * session id (Claude Code's session UUID, Codex's thread id), or a run id
+ * ("r-<hex>") while that is not known. History belongs to it, not to the
+ * address, which the next session in the same slot reuses.
+ */
+export interface Identity {
+  sid: string;
+  /** "harness": the harness's own id; "run": an id ABX made up. */
+  kind: "harness" | "run";
+  /** The address it had last. */
+  addr: string;
+  project: string;
+  harness: Harness;
+  /** Short name: its tmux window, else its session name ("CC"). */
+  handle: string | null;
+  /** The harness's own title of the conversation, last seen. */
+  title: string | null;
+  /** The conversation it continues (a /clear or fork in the same agent). */
+  prev_sid: string | null;
+  first_seen: number;
+  last_seen: number;
+  ended_at: number | null;
+}
+
+/** Four hex digits of a session id: with the handle, a short name that never changes ("CC·4f5a"). */
+export function sidTag(sid: string | null | undefined): string {
+  if (!sid) return "";
+  const hex = sid.replace(/^r-/, "").replace(/[^0-9a-f]/gi, "");
+  return hex.slice(0, 4).toLowerCase();
 }
 
 export interface Message {
@@ -54,6 +88,9 @@ export interface Message {
   answered_at: number | null;
   expires_at: number | null;
   delivered_via: string | null;
+  /** The conversations (Identity) of both ends when it was sent; null for the human and for unknown ends. */
+  from_sid?: string | null;
+  to_sid?: string | null;
   /** The harness's own names of both ends when the message was read from the daemon (not stored). */
   from_title?: string | null;
   to_title?: string | null;

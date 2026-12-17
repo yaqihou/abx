@@ -19,6 +19,7 @@ import { locate, PROJECT_FILE, type ProjectFile } from "./location.ts";
  *       desk: true                 # a central desk: may talk to every project
  *     api:
  *       path: ~/dev/api
+ *       formerly: [backend]        # earlier names: their history is this project's
  *   links:
  *     - docs <-> app               # non-dependency pairs that may talk
  *
@@ -50,6 +51,8 @@ export interface ProjectSpec {
   hue?: number;
   /** A central desk: may message every project (and be messaged by it), outside the dependency layers. */
   desk?: boolean;
+  /** Names it had before (a rename, a moved folder, a merge): history under them is this project's. */
+  formerly?: string[];
 }
 
 /** What happens to Claude Code's own SendMessage between ABX sessions. */
@@ -226,6 +229,22 @@ export function parseGraph(text: string, source: string | null = null): Graph {
         if (typeof spec.desk === "boolean") { if (spec.desk) g.projects[name]!.desk = true; }
         else warnings.push(`projects.${name}.desk: use true or false (ignored)`);
       }
+      if (spec.formerly != null) {
+        const was = asList(spec.formerly, `projects.${name}.formerly`, warnings).filter((x) => {
+          if (NAME_RE.test(x) && x !== name) return true;
+          warnings.push(`projects.${name}.formerly: "${x}" ignored`);
+          return false;
+        });
+        if (was.length) g.projects[name]!.formerly = [...new Set(was)];
+      }
+    }
+  }
+  const claimed = new Map<string, string>();
+  for (const p of Object.values(g.projects)) {
+    for (const x of p.formerly ?? []) {
+      if (g.projects[x]) warnings.push(`projects.${p.name}.formerly: "${x}" is a project of its own; the alias is ignored`);
+      else if (claimed.has(x)) warnings.push(`projects.${p.name}.formerly: "${x}" is already a former name of ${claimed.get(x)}`);
+      else claimed.set(x, p.name);
     }
   }
 
@@ -253,6 +272,16 @@ export function loadGraph(file: string): Graph {
 }
 
 // ---------- queries ----------
+
+/**
+ * Former project names and the project each one is now (from `formerly`).
+ * A name that is a project of its own is never an alias.
+ */
+export function aliasMap(g: Graph): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const p of Object.values(g.projects)) for (const x of p.formerly ?? []) if (!g.projects[x] && !m.has(x)) m.set(x, p.name);
+  return m;
+}
 
 /** All project names known to the graph (declared or named as an upstream / link end). */
 export function projectNames(g: Graph): string[] {
@@ -510,7 +539,13 @@ export type ProjectOp =
   /** Make a project a desk (it talks with every project), or an ordinary project again. */
   | { op: "desk"; project: string; on: boolean }
   /** Give a project a new name: its entry, and every upstream list and link that names it. */
-  | { op: "rename"; project: string; to: string };
+  | { op: "rename"; project: string; to: string }
+  /**
+   * One project is another under an earlier name (a moved or renamed folder):
+   * `project` becomes a former name of `into`, its relations move there, and
+   * its history counts as `into`'s.
+   */
+  | { op: "merge"; project: string; into: string };
 
 export function describeOp(c: ProjectOp): string {
   switch (c.op) {
@@ -537,6 +572,8 @@ export function describeOp(c: ProjectOp): string {
       return c.on ? `make ${c.project} a desk (it talks with every project)` : `${c.project} is no longer a desk`;
     case "rename":
       return `rename project ${c.project} to ${c.to}`;
+    case "merge":
+      return `${c.project} is ${c.into} under an earlier name: merge it into ${c.into}`;
   }
 }
 
@@ -578,8 +615,10 @@ export function parseProjectOp(x: any): ProjectOp {
       return { op: "desk", project: s(x.project, "project"), on: x.on !== false };
     case "rename":
       return { op: "rename", project: s(x.project, "project"), to: s(x.to, "to") };
+    case "merge":
+      return { op: "merge", project: s(x.project, "project"), into: s(x.into, "into") };
     default:
-      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style, desk, rename)`);
+      throw new Error(`unknown project op "${x?.op}" (add, remove, depend, undepend, link, unlink, style, desk, rename, merge)`);
   }
 }
 
@@ -749,6 +788,8 @@ export function applyProjectOp(file: string, c: ProjectOp): boolean {
           const key = it.key as any;
           if (YAML.isScalar(key) ? String(key.value) === c.project : String(key) === c.project) {
             it.key = YAML.isScalar(key) ? Object.assign(key, { value: c.to }) : doc.createNode(c.to);
+            // the old name stays known: history under it is this project's
+            if (YAML.isMap(it.value) && !(g.projects[c.project]?.formerly ?? []).includes(c.project)) addToSeq(doc, it.value as YAML.YAMLMap, "formerly", c.project);
           }
           if (YAML.isMap(it.value)) renameInSeq(it.value as YAML.YAMLMap, "upstream", c.project, c.to);
         }
@@ -762,6 +803,55 @@ export function applyProjectOp(file: string, c: ProjectOp): boolean {
           const b = m[5] === c.project ? c.to : m[5]!;
           (it as YAML.Scalar).value = `${a} <-> ${b}`;
         }
+      }
+      saveDoc(file, doc);
+      return true;
+    }
+    case "merge": {
+      checkName(c.project);
+      checkName(c.into);
+      if (c.project === c.into) throw new Error("a project cannot be merged into itself");
+      const old = g.projects[c.project];
+      const target = g.projects[c.into];
+      // a name that never was declared and has no relations: only the alias is new
+      if (!old && !projectNames(g).includes(c.project)) {
+        if ((target?.formerly ?? []).includes(c.project)) return false;
+        addToSeq(doc, ensureProject(doc, c.into), "formerly", c.project);
+        saveDoc(file, doc);
+        return true;
+      }
+      if (!target) {
+        // the project it merges into does not exist yet: a rename does it all
+        return applyProjectOp(file, { op: "rename", project: c.project, to: c.into });
+      }
+      const into = ensureProject(doc, c.into);
+      const has = new Set(target.upstream);
+      for (const u of old?.upstream ?? []) if (u !== c.into && !has.has(u)) { addToSeq(doc, into, "upstream", u); has.add(u); }
+      for (const x of [c.project, ...(old?.formerly ?? [])]) if (!(target.formerly ?? []).includes(x)) addToSeq(doc, into, "formerly", x);
+      if (old?.path && !target.path) into.set("path", tildePath(old.path));
+      if (old?.label && !target.label) into.set("label", old.label);
+      if (old?.hue != null && target.hue == null) into.set("hue", old.hue);
+      if (old?.desk && !target.desk) into.set("desk", true);
+      const projects = doc.get("projects", true) as YAML.YAMLMap;
+      projects.delete(c.project);
+      for (const it of projects.items) {
+        if (!YAML.isMap(it.value)) continue;
+        const name = YAML.isScalar(it.key) ? String((it.key as YAML.Scalar).value) : String(it.key);
+        const ups = g.projects[name]?.upstream ?? [];
+        if (!ups.includes(c.project)) continue;
+        // others that used the old name use the project it is now (once, and never itself)
+        removeFromSeq(it.value as YAML.YAMLMap, "upstream", c.project);
+        if (name !== c.into && !ups.includes(c.into)) addToSeq(doc, it.value as YAML.YAMLMap, "upstream", c.into);
+      }
+      const linked = new Set(linksOf(g, c.into));
+      removeLinks(doc, (a, b) => a === c.project || b === c.project);
+      for (const other of linksOf(g, c.project)) {
+        if (other === c.into || linked.has(other)) continue;
+        let seq = doc.get("links", true) as any;
+        if (!YAML.isSeq(seq)) { doc.set("links", doc.createNode([])); seq = doc.get("links", true); }
+        (seq as YAML.YAMLSeq).flow = false;
+        (seq as YAML.YAMLSeq).add(doc.createNode(`${c.into} <-> ${other}`));
+        linked.add(other);
       }
       saveDoc(file, doc);
       return true;

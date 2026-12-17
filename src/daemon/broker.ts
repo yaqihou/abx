@@ -1,8 +1,9 @@
-import { statSync } from "node:fs";
-import { Store } from "../db.ts";
+import { existsSync, statSync } from "node:fs";
+import { newRunId, Store, type Traffic } from "../db.ts";
 import { resolve as resolvePath } from "node:path";
 import { PROJECT_FILE, sameDir, type ProjectFile } from "../location.ts";
 import {
+  aliasMap,
   applyProjectOp,
   judgeAgentRelation,
   relation,
@@ -25,7 +26,7 @@ import { mergeFlows, patternFlows, type Flow, type Member, type Pattern, type Te
 import { newId } from "../ids.ts";
 import type { Proposal } from "../db.ts";
 import { frameMessage, nudgeText, withTitle } from "../format.ts";
-import { HUMAN, type Harness, type Kind, type Message, type Session, type Status } from "../types.ts";
+import { HUMAN, sidTag, type Harness, type Identity, type Kind, type Message, type Session, type Status } from "../types.ts";
 import { detectFor, nativeName, promptIsEmpty, sessionTitle } from "../detect/rules.ts";
 import * as tmux from "../tmux.ts";
 import { claudeSessionName } from "../native.ts";
@@ -114,6 +115,10 @@ export type PeerRow = Session & {
   dnd_note: string | null;
   /** Where its tmux pane sits (session, window, rectangle); null outside tmux. */
   place: tmux.PanePlace | null;
+  /** Its short name: the tmux window, else the session name ("CC"). With `tag`, "CC·4f5a". */
+  handle: string;
+  /** Four hex digits of its conversation id (sid). */
+  tag: string;
   /** In a session's own context: where this peer is as seen from it ("next to you, on your right"). */
   where?: string | null;
 };
@@ -126,7 +131,9 @@ export interface GraphView {
   file: string;
   sessions: PeerRow[];
   teams: TeamState[];
-  traffic: { from: string; to: string; requests: number; replies: number; notices: number; last: number }[];
+  traffic: Traffic[];
+  /** Conversations no live session holds any more that talked in the traffic window. */
+  past: PastSession[];
   waits: { from: string; to: string; thread: string }[];
   traffic_window_s: number;
   changes: { ts: number; event: string; actor: string | null; detail: any }[];
@@ -134,6 +141,15 @@ export interface GraphView {
   /** The session whose pane the user's terminal shows (the tmux client with the latest input, within 15 min); null if none. */
   looking: string | null;
 }
+
+/** A conversation that ended (or whose address another session holds now), for history views. */
+export type PastSession = Identity & {
+  tag: string;
+  /** Messages in the window asked for (all time for the Sessions list). */
+  sent: number;
+  recv: number;
+  last: number | null;
+};
 
 /** Recent traffic (24 h) shown as the observed topology: who talked to whom. */
 export const TRAFFIC_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -184,6 +200,32 @@ export class Broker {
     this.opts = { tmux: true, log: () => {}, ...opts };
     // nothing is attached right after a restart
     this.store.db.exec(`UPDATE sessions SET connected = 0`);
+    this.seedAliases();
+  }
+
+  /**
+   * Renames made before projects kept their former names (`formerly`) are in
+   * the audit log only: write them into the graph once, so history under the
+   * old names is the new project's. Only names no project uses are added.
+   */
+  private seedAliases(): void {
+    const renames = this.store.auditSince(["project_rename"], 0);
+    if (!renames.length) return;
+    try {
+      const g = this.graph();
+      const alias = aliasMap(g);
+      for (const r of renames) {
+        const from = String(r.detail?.change?.project ?? "");
+        if (!from || g.projects[from] || alias.has(from)) continue;
+        const now = this.currentProject(from);
+        if (now === from || !g.projects[now]) continue;
+        applyProjectOp(this.opts.graphFile, { op: "merge", project: from, into: now });
+        this.graphCache = null;
+        this.log(`project graph: ${from} recorded as a former name of ${now}`);
+      }
+    } catch (e: any) {
+      this.log(`could not record former project names: ${e?.message ?? e}`);
+    }
   }
 
   log(msg: string): void {
@@ -231,7 +273,7 @@ export class Broker {
     this.graphCache = null;
     if (changed) this.store.audit("project_" + op.op, actor, { change: op, reason: reason ?? null });
     this.log(`project graph: ${describeOp(op)}${changed ? "" : " (no change)"}`);
-    if (changed && op.op === "rename") this.followRename(op.project);
+    if (changed && (op.op === "rename" || op.op === "merge")) this.followRename(op.project);
     return { changed };
   }
 
@@ -243,6 +285,8 @@ export class Broker {
   currentProject(name: string): string {
     const g = this.graph();
     if (g.projects[name]) return name;
+    const alias = aliasMap(g).get(name);
+    if (alias) return alias;
     const to = new Map<string, string>();
     for (const r of this.store.auditSince(["project_rename"], 0)) {
       const c = r.detail?.change;
@@ -475,6 +519,17 @@ export class Broker {
     // same folder name, different repository: keep them apart
     const root = resolvePath(d.root);
     let name = d.project;
+    const was = g.projects[name]?.path;
+    if (was && was !== root && !existsSync(was) && existsSync(root)) {
+      // the repository moved: the project declared at its old place, which is gone, is this one
+      try {
+        this.applyProject("abxd", { op: "add", project: name, path: root }, `its folder moved from ${was}`);
+        this.notifyHuman(`project ${name}: its folder moved from ${was} to ${root}; the graph follows`);
+      } catch (e: any) {
+        this.log(`could not move project ${name}: ${e?.message ?? e}`);
+      }
+      return name;
+    }
     for (let i = 2; g.projects[name]?.path && g.projects[name]!.path !== root; i++) name = `${d.project}-${i}`;
     if (g.auto_declare && !g.projects[name]?.path) {
       try {
@@ -569,7 +624,8 @@ export class Broker {
       }
     }
     const prior = this.store.getSession(addr);
-    const s = this.store.upsertSession({
+    const previousSid = inp.previous && inp.previous !== addr ? this.store.getSession(inp.previous)?.sid ?? null : null;
+    const s0 = this.store.upsertSession({
       addr,
       name,
       project,
@@ -598,6 +654,7 @@ export class Broker {
       if (old && old.status !== "gone") { this.store.setStatus(inp.previous, "gone", "moved"); this.store.setConnected(inp.previous, false); }
       this.store.audit("session_moved", addr, { from: inp.previous, to: addr, messages: moved });
     }
+    const s = this.assignIdentity(s0, prior, previousSid, inp);
     const sh = inp.shim;
     if (sh && typeof sh === "object") {
       const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
@@ -606,6 +663,62 @@ export class Broker {
     this.store.audit("register", addr, { harness: inp.harness, pane: inp.pane, push: !!inp.push, temporary });
     this.log(`registered ${addr} (${inp.harness}${inp.pane ? `, pane ${inp.pane}` : ""}${inp.push ? ", push" : ""})`);
     return s;
+  }
+
+  /**
+   * Which conversation registers: the one that held this address if it is the
+   * same agent reconnecting (same process, else same pane), the one that moved
+   * here (a rename), else a new run. The run takes the harness's own session id
+   * when a hook reports it (bindHarnessId).
+   */
+  private assignIdentity(s: Session, prior: Session | null, previousSid: string | null, inp: RegisterInput): Session {
+    const sameAgent = !!prior && prior.status !== "gone" && !!prior.sid &&
+      (inp.pid != null && prior.pid != null ? prior.pid === inp.pid : !!inp.pane && prior.pane === inp.pane && (prior.tmux ?? null) === (inp.tmux ?? null));
+    const sid = (sameAgent ? prior!.sid : previousSid) ?? newRunId();
+    if (prior?.sid && prior.sid !== sid) this.store.updateIdentity(prior.sid, { ended_at: this.store.getIdentity(prior.sid)?.ended_at ?? Date.now() });
+    this.store.addIdentity({ sid, kind: sid.startsWith("r-") ? "run" : "harness", addr: s.addr, project: s.project, harness: s.harness, handle: s.name, title: null, prev_sid: null });
+    this.store.setSessionSid(s.addr, sid);
+    return { ...s, sid };
+  }
+
+  /**
+   * The harness told its own session id (Claude Code's session UUID, Codex's
+   * thread id). A run with a made-up id takes it, or joins the conversation
+   * that already has it (a session resumed after a restart); a session that
+   * already had a harness id starts a new conversation that continues the old
+   * one (/clear, a fork). A known conversation that comes back in another
+   * project means the project was moved or renamed: the human is asked to merge.
+   */
+  bindHarnessId(addr: string, hsid: string): void {
+    const s = this.store.getSession(addr);
+    if (!s || !hsid || s.sid === hsid) return;
+    const cur = s.sid ? this.store.getIdentity(s.sid) : null;
+    const known = this.store.getIdentity(hsid);
+    if (cur && cur.kind === "run") {
+      if (known) this.store.mergeIdentity(cur.sid, hsid);
+      else this.store.renameIdentity(cur.sid, hsid);
+    } else {
+      if (cur) this.store.updateIdentity(cur.sid, { ended_at: Date.now() });
+      if (!known) this.store.addIdentity({ sid: hsid, kind: "harness", addr, project: s.project, harness: s.harness, handle: s.name, title: null, prev_sid: cur?.sid ?? null });
+    }
+    this.store.setSessionSid(addr, hsid);
+    this.store.updateIdentity(hsid, { addr, project: s.project, ended_at: null, last_seen: Date.now() });
+    this.store.audit("identity", addr, { sid: hsid, from: cur?.sid ?? null, resumed: !!known });
+    if (known) this.checkProjectMove(known, s);
+  }
+
+  /** A conversation came back in another project: unless that is a known name of it, propose merging the old project into the new one. */
+  private checkProjectMove(before: Identity, s: Session): void {
+    const old = this.currentProject(before.project);
+    if (old === s.project) return;
+    const g = this.graph();
+    // the old project still has live sessions: the conversation moved, not the project
+    if (this.store.listSessions().some((x) => x.project === old && x.addr !== s.addr)) return;
+    if (g.projects[old]?.path && g.projects[s.project]?.path && existsSync(g.projects[old]!.path!)) return;
+    const change: ProjectOp = { op: "merge", project: old, into: s.project };
+    const same = (p: Proposal) => JSON.stringify(p.change) === JSON.stringify(change);
+    if (this.store.listProposals().some((p) => same(p) && p.state !== "approved")) return;
+    this.propose(s.addr, change, `the conversation ${s.name}·${sidTag(before.sid)} was in ${old} and goes on in ${s.project}: the folder was likely moved or renamed`);
   }
 
   private paneAlive(s: Session): boolean {
@@ -650,6 +763,7 @@ export class Broker {
 
   reportStatus(addr: string, status: Status, source: string, extra?: { hsid?: string | null; transcript?: string | null }): void {
     if (extra && (extra.hsid || extra.transcript)) this.store.setHarnessSession(addr, extra.hsid ?? null, extra.transcript ?? null);
+    if (extra?.hsid) this.bindHarnessId(addr, String(extra.hsid));
     const changed = this.store.setStatus(addr, status, source);
     if (changed) {
       this.store.audit("status", addr, { status, source });
@@ -1374,12 +1488,18 @@ export class Broker {
     const g = this.graph();
     const members = new Map(this.store.members().map((m) => [m.addr, m]));
     const marks = this.store.dndAll();
-    return this.store
-      .listSessions(includeGone)
-      .filter((s) => s.addr !== addr)
+    const list = this.store.listSessions(includeGone).filter((s) => s.addr !== addr);
+    const ids = new Map(this.store.identitiesBySid(list.flatMap((s) => (s.sid ? [s.sid] : []))).map((i) => [i.sid, i]));
+    return list
       .map((s) => {
         const d = addr ? decide(g, addr, s.addr) : { allowed: true, rule: "-", relation: "none" as Relation };
         const m = members.get(s.addr);
+        const place = this.placeOf(s);
+        const handle = place?.window || s.name;
+        const title = this.metaOf(s).title;
+        // the conversation keeps the names it was known by, for when it has ended
+        const id = s.sid ? ids.get(s.sid) : null;
+        if (id && s.status !== "gone" && (id.handle !== handle || (title && id.title !== title))) this.store.updateIdentity(id.sid, { handle, ...(title ? { title } : {}) });
         return {
           ...s,
           can_send: d.allowed,
@@ -1392,19 +1512,68 @@ export class Broker {
           owner: this.metaOf(s).owner,
           dnd: s.status !== "gone" && marks.has(s.addr),
           dnd_note: s.status !== "gone" ? marks.get(s.addr)?.note ?? null : null,
-          place: this.placeOf(s),
+          place,
+          handle,
+          tag: sidTag(s.sid),
         };
       });
   }
 
   /** Everything the graph views need, in one snapshot. */
   /** Who talked to whom since a time (0: ever). The view itself carries the last 24 h. */
-  traffic(since: number): GraphView["traffic"] {
-    return this.store.traffic(Math.max(0, since));
+  traffic(since: number): Traffic[] {
+    const proj = this.projectResolver();
+    const addr = (a: string) => {
+      if (a === HUMAN || !a.includes("/")) return a;
+      const { project, name } = splitAddr(a);
+      const now = proj(project);
+      return now === project ? a : `${now}/${name}`;
+    };
+    // under the project names of today: a renamed or merged project's history is the project's
+    return this.store.traffic(Math.max(0, since)).map((t) => ({ ...t, from: addr(t.from), to: addr(t.to) }));
+  }
+
+  /** Project names as they are now (currentProject), cached for one pass over many rows. */
+  private projectResolver(): (name: string) => string {
+    const cache = new Map<string, string>();
+    return (name) => {
+      let v = cache.get(name);
+      if (v === undefined) cache.set(name, (v = this.currentProject(name)));
+      return v;
+    };
+  }
+
+  /**
+   * Conversations that talked since a time and that no live session holds:
+   * ended ones, and earlier holders of an address a new session took over.
+   */
+  pastSessions(since: number, traffic?: Traffic[]): PastSession[] {
+    const t = traffic ?? this.traffic(since);
+    const live = new Set(this.store.listSessions().flatMap((s) => (s.sid ? [s.sid] : [])));
+    const sids = [...new Set(t.flatMap((r) => [r.from_sid, r.to_sid]).filter((x): x is string => !!x && !live.has(x)))];
+    return this.describePast(this.store.identitiesBySid(sids), since);
+  }
+
+  /** The latest conversations no live session holds (the Sessions list's "past"), with their message counts. */
+  pastList(limit = 300): PastSession[] {
+    return this.describePast(this.store.pastIdentities(limit), 0);
+  }
+
+  private describePast(ids: Identity[], since: number): PastSession[] {
+    const proj = this.projectResolver();
+    const counts = this.store.identityCounts(since);
+    return ids
+      .map((i) => {
+        const c = counts.get(i.sid);
+        return { ...i, project: proj(i.project), tag: sidTag(i.sid), sent: c?.sent ?? 0, recv: c?.recv ?? 0, last: c?.last ?? null };
+      })
+      .sort((a, b) => (b.last ?? b.last_seen) - (a.last ?? a.last_seen));
   }
 
   view(): GraphView {
     const g = this.graph();
+    const since = Date.now() - TRAFFIC_WINDOW_MS;
+    const traffic = this.traffic(since);
     const sessions = this.peers(null, false);
     const projects = new Set<string>([...projectNames(g), ...sessions.map((s) => s.project), ...this.store.teamProjects()]);
     return {
@@ -1412,7 +1581,8 @@ export class Broker {
       file: this.opts.graphFile,
       sessions,
       teams: [...projects].sort().map((p) => this.team(p)),
-      traffic: this.store.traffic(Date.now() - TRAFFIC_WINDOW_MS),
+      traffic,
+      past: this.pastSessions(since, traffic),
       waits: this.store.openBlocking().map((m) => ({ from: m.from_addr, to: m.to_addr, thread: m.thread_id })),
       traffic_window_s: TRAFFIC_WINDOW_MS / 1000,
       changes: this.store
