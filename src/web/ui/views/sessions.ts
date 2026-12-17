@@ -4,8 +4,8 @@
  * selected session's terminal; j/k move the selection.
  */
 import { projChip, raise, sessionMenu, statusPill } from "../common.ts";
-import { activity, readOnly, savePrefs, select, state } from "../store.ts";
-import type { Session, ViewModule } from "../types.ts";
+import { activity, loadPast, readOnly, savePrefs, select, state } from "../store.ts";
+import type { Past, Session, ViewModule } from "../types.ts";
 import { ago, esc, setHtml } from "../util.ts";
 
 let root: HTMLElement;
@@ -26,9 +26,35 @@ function rows(): Session[] {
   });
 }
 
+/** "past": conversations that no longer run, latest first (their own table). */
+function renderPast() {
+  if (!state.past) { void loadPast(); return setHtml(root.querySelector("table")!, `<tbody><tr><td class="empty">Loading past sessions…</td></tr></tbody>`); }
+  void loadPast();
+  const q = query.trim().toLowerCase();
+  const list = state.past.filter((p) => !q || [p.addr, p.title, p.handle, p.sid, p.project, p.harness].some((x) => (x ?? "").toLowerCase().includes(q)));
+  const group = state.prefs.sessionsGroup;
+  const groups = new Map<string, Past[]>();
+  for (const p of list) groups.set(group ? p.project : "", [...(groups.get(group ? p.project : "") ?? []), p]);
+  const head = `<tr><th>Session</th><th>Project</th><th>Ran</th><th class="num" title="messages sent ↑ and received ↓, all time">Messages</th><th>Last message</th><th title="the harness's own session id (claude --resume takes it)">Session id</th></tr>`;
+  const body = [...groups].map(([proj, ps]) => (group ? `<tr class="group"><td colspan="6">${projChip(proj)} <span class="faint">${esc(proj)} · ${ps.length}</span></td></tr>` : "") + ps.map((p) => {
+    const name = `${p.handle || p.addr.slice(p.addr.indexOf("/") + 1)}·${p.tag}`;
+    const ran = `${esc(new Date(p.first_seen).toLocaleString([], { dateStyle: "short", timeStyle: "short" }))} → ${p.ended_at ? esc(ago(p.ended_at)) : `<span class="faint" title="another session holds its address now">taken over</span>`}`;
+    return `<tr class="row-p st-gone"><td><div class="tname">${esc(p.title || name)}${p.harness !== "claude-code" ? `<span class="tag">${esc(p.harness)}</span>` : ""}${p.prev_sid ? `<span class="tag" title="continues ${esc(p.prev_sid)}">continued</span>` : ""}</div><div class="taddr">${esc(name)} · last at ${esc(p.addr)}</div></td>
+      <td>${projChip(p.project)}</td><td>${ran}</td>
+      <td class="num">${p.sent + p.recv ? `${p.sent}↑ ${p.recv}↓` : `<span class="faint">—</span>`}</td>
+      <td>${p.last ? esc(ago(p.last)) : `<span class="faint">—</span>`}</td>
+      <td class="mono faint">${p.kind === "harness" ? esc(p.sid) : `<span title="ABX's own id: the harness never reported one">${esc(p.sid)}</span>`}</td></tr>`;
+  }).join("")).join("");
+  setHtml(root.querySelector("table")!, `<thead>${head}</thead><tbody>${body || `<tr><td colspan="6" class="empty">${state.past.length ? "No past session matches the search." : "No past sessions yet: a session that ends, or whose address a new session takes, is listed here."}</td></tr>`}</tbody>`);
+}
+
 function render() {
   const v = state.view;
   if (!v) return;
+  if (statusFilter === "past") {
+    renderStatusbar();
+    return renderPast();
+  }
   const act = activity();
   const now = Date.now();
   const cols: Col[] = [
@@ -57,9 +83,7 @@ function render() {
     const k = group ? s.project : "";
     groups.set(k, [...(groups.get(k) ?? []), s]);
   }
-  const counts = (st: string) => v.sessions.filter((s) => s.status === st).length;
-  setHtml(root.querySelector(".statusbar")!, ["all", "working", "blocked", "idle", "gone"].map((st) =>
-    `<button data-status="${st}" aria-pressed="${statusFilter === st}">${st}${st === "all" ? ` ${v.sessions.length}` : counts(st) ? ` ${counts(st)}` : ""}</button>`).join(""));
+  renderStatusbar();
   const head = `<tr>${cols.map((c) => `<th ${c.sort ? `data-sort="${c.key}"` : ""} class="${c.cls ?? ""}${c.key === sortKey ? " sorted" + (desc ? "" : " asc") : ""}" title="${esc(c.tip ?? "")}">${esc(c.label)}</th>`).join("")}</tr>`;
   const sel = state.selected;
   const body = [...groups].map(([p, ss]) => {
@@ -70,7 +94,7 @@ function render() {
       const isSel = sel?.kind === "session" && sel.addr === s.addr;
       const since = s.status_at ? ` <span class="faint">${esc(ago(s.status_at).replace(" ago", ""))}</span>` : "";
       return `<tr class="row-s st-${esc(s.status)}${isSel ? " sel" : ""}" tabindex="0" aria-selected="${isSel}" data-addr="${esc(s.addr)}">
-        <td><div class="tname">${esc(s.title || s.name)}${s.owner ? `<span class="tag helper" title="helper of ${esc(s.owner)}">helper</span>` : ""}${s.dnd ? `<span class="tag dnd" title="do not disturb${s.dnd_note ? ": " + esc(s.dnd_note) : ""}: other sessions cannot start a thread with it">dnd</span>` : ""}${s.pane ? "" : `<span class="tag notmux" title="not in tmux (ssh or a plain terminal)">no tmux</span>`}${s.harness !== "claude-code" ? `<span class="tag">${esc(s.harness)}</span>` : ""}</div><div class="taddr">${esc(s.addr)}${s.pane ? " · " + esc(s.pane) : ""}</div></td>
+        <td><div class="tname">${esc(s.title || s.name)}${s.owner ? `<span class="tag helper" title="helper of ${esc(s.owner)}">helper</span>` : ""}${s.dnd ? `<span class="tag dnd" title="do not disturb${s.dnd_note ? ": " + esc(s.dnd_note) : ""}: other sessions cannot start a thread with it">dnd</span>` : ""}${s.pane ? "" : `<span class="tag notmux" title="not in tmux (ssh or a plain terminal)">no tmux</span>`}${s.harness !== "claude-code" ? `<span class="tag">${esc(s.harness)}</span>` : ""}</div><div class="taddr">${esc(s.addr)}${s.tag ? " · " + esc(`${s.handle || s.name}·${s.tag}`) : ""}${s.pane ? " · " + esc(s.pane) : ""}</div></td>
         <td>${projChip(s.project)}</td>
         <td>${statusPill(s)}${since}</td>
         <td>${esc(s.role ?? "")}${s.focus ? `<div class="faint">› ${esc(s.focus)}</div>` : s.role ? "" : `<span class="faint">—</span>`}</td>
@@ -82,6 +106,14 @@ function render() {
     }).join("");
   }).join("");
   setHtml(root.querySelector("table")!, `<thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length}" class="empty">${v.sessions.length ? "No sessions match the search or status filter." : "No sessions yet. They appear when a Claude Code or Codex session with ABX installed starts: run <code>abx install</code>, then <code>abx doctor</code>."}</td></tr>`}</tbody>`);
+}
+
+function renderStatusbar() {
+  const v = state.view!;
+  const counts = (st: string) => v.sessions.filter((s) => s.status === st).length;
+  setHtml(root.querySelector(".statusbar")!, ["all", "working", "blocked", "idle"].map((st) =>
+    `<button data-status="${st}" aria-pressed="${statusFilter === st}">${st}${st === "all" ? ` ${v.sessions.length}` : counts(st) ? ` ${counts(st)}` : ""}</button>`).join("")
+    + `<button data-status="past" aria-pressed="${statusFilter === "past"}" title="sessions that ended, or whose address a new session took: their history stays their own">past${state.past?.length ? ` ${state.past.length}` : ""}</button>`);
 }
 
 function move(delta: number) {

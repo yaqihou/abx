@@ -287,6 +287,8 @@ svg.dragging { cursor: grabbing; }
 /* a project in the side panel: its name and colour in the monitor */
 .look { display: grid; grid-template-columns: 62px 1fr; gap: 7px 8px; align-items: center; margin: 9px 0 3px; font-size: 12px; }
 .look input { width: 100%; min-width: 0; padding: 4px 8px; border-radius: 8px; }
+.gsel .merge { display: flex; gap: 6px; margin-top: 8px; }
+.gsel .merge select { flex: 1; min-width: 0; }
 .swatches { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .swatch { width: 18px; height: 18px; padding: 0; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--pc) 70%, #fff), var(--pc) 60%); border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--line-hi); transition: transform .15s cubic-bezier(.3, 1.6, .5, 1), box-shadow .15s; }
 .swatch:hover:not(:disabled) { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--pc) 70%, #fff), var(--pc) 60%); transform: scale(1.2); box-shadow: 0 0 0 1px var(--p-line); }
@@ -353,6 +355,10 @@ svg.focusing .ghulls { opacity: .45; }
 .snode.st-blocked .frame { stroke: var(--blocked); stroke-width: 1.8; }
 .snode.st-idle .dot { filter: drop-shadow(0 0 2.5px var(--c)); }
 .snode.st-gone { opacity: .45; }
+.snode.past { opacity: .5; }
+.snode.past .frame { stroke-dasharray: 1.5 3; }
+.snode.past.sel { opacity: .85; }
+.pnode .pfolded { opacity: .7; }
 .snode .unread rect { fill: var(--note); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--note) 70%, transparent)); } .snode .unread text { fill: var(--on-accent); font: 700 10px var(--sans); }
 /* working: a soft glow breathes behind the card, a comet runs round its edge, an arc turns round the dot */
 .snode .aura { fill: none; stroke: var(--c); stroke-width: 5; filter: blur(5px); opacity: .3; animation: aura 2.4s ease-in-out infinite; pointer-events: none; }

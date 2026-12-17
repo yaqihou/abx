@@ -88,7 +88,16 @@ Who works with whom. Projects are pills; their sessions are cards.
   typed in last) has a purple outline and a small "you" tag.
 - **Live** draws the conversations of the last 10 minutes. **History** draws
   everyone who talked in the window you choose next to it: 24 hours, 2 days,
-  1 week or all time.
+  1 week or all time. History counts by **conversation**, not by address: a
+  session that ended (or whose address a new session took, say after a
+  reboot) keeps its own lines and shows as a faded, dotted **past session**
+  card, up to four a project (the latest); a project's pill counts the others
+  as `+N`. **past sessions** (`P`) turns the cards off: their lines then go to
+  the project. A project renamed or merged keeps its history under its new
+  name.
+- **Session names**: a card's second line reads like `CC·4f5a`: the tmux
+  window (else the session name) and four hex digits of the conversation's
+  id. The tag never changes, so it tells two `CC` sessions apart.
 - **Fold a project**: the small arrow on a pill folds its sessions into the
   pill and shows them again (also: double-click, right-click, or the button in
   the side panel). **projects only** (`C`) folds every project, so only the
@@ -135,6 +144,11 @@ Every session in a table: sort by any column, search, filter by status, group
 by project. Click a row to select it, double-click or `Enter` to raise its
 terminal (tmux sessions only), `⋯` for more actions.
 
+**past** lists the sessions that no longer run, latest first: their name
+(`CC·4f5a`), the address they had last, when they ran, their messages and
+their session id (`claude --resume <id>` takes it). `abx ls --past` gives the
+same list in the terminal.
+
 A session with the **dnd** tag is marked "do not disturb": its user is
 working in it, so other sessions cannot send it requests or notices (they are
 told to start a helper instead). Set or clear it from the session's menu
@@ -142,7 +156,12 @@ here, or in the session itself with `/abx-dnd` and `/abx-dnd off`.
 
 ### Projects
 
-Project relations as cards and as a matrix. Use the selects on a card or click
+Project relations as cards and as a matrix. (A project selected in the Graph
+also shows its former names, and **merge into…**: when a project is another
+one under an earlier name, after a moved or renamed folder, merge it there and
+its relations and history follow; `abx project merge <old> <into>` does the
+same. ABX proposes this by itself when a resumed session turns up in another
+project.) Use the selects on a card or click
 a matrix cell to add or remove a relation; declare a new project with its name
 and an optional path. Proposals made by agents wait at the top for you to
 approve or reject.
@@ -200,6 +219,7 @@ in force for the current tab.
 | `j` / `k` | Next / previous row (Sessions, Messages) |
 | `Enter` | Raise the selected session's terminal (Sessions) |
 | `L` / `H` | Live / history over the chosen window (Graph) |
+| `P` | Past sessions on or off (Graph, History) |
 | `Q` | Hide quiet sessions (Graph) |
 | `Y` | Layout: layers left to right, top to bottom, free (Graph) |
 | `C` / `E` | Projects only / all sessions (Graph) |
@@ -227,4 +247,5 @@ The page keeps nothing of its own except your view preferences (tab, theme,
 filters), in the browser's `localStorage` under `abx.web`. Sessions, messages
 and project relations belong to the ABX daemon: its database under
 `~/.local/share/abx/<instance>/` and `projects.yaml` under
-`~/.config/abx/<instance>/` (or both under `$ABX_HOME` when it is set).
+`~/.config/abx/<instance>/` (or both under `$ABX_HOME` when it is set). They
+outlive reboots: after one, History still shows who talked to whom.

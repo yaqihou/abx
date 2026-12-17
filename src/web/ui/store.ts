@@ -3,7 +3,7 @@
  * messages (merged by id), the selection and saved preferences. Views
  * subscribe and re-render from it; only the visible view does real work.
  */
-import type { AuditRow, Edit, Message, Selection, Session, System, Traffic, View } from "./types.ts";
+import type { AuditRow, Edit, Message, Past, Selection, Session, System, Traffic, View } from "./types.ts";
 import { setProjectStyles } from "./util.ts";
 
 export const POLL_MS = 1500;
@@ -35,12 +35,14 @@ export interface Prefs {
   places: { lr: Record<string, { lane: number; at: number }>; td: Record<string, { lane: number; at: number }> };
   /** Graph: no lines between desks and the others (desk exchanges, conversations, waits, moving dots). */
   hideDesk: boolean;
+  /** History: draw past sessions (ended, or whose address a new session took) as faded cards. */
+  showPast: boolean;
   /** "system" follows prefers-color-scheme. */
   theme: "system" | "light" | "dark";
 }
 
 const DEFAULT_PREFS: Prefs = {
-  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, onCanvas: [], places: { lr: {}, td: {} }, hideDesk: false, theme: "system",
+  tab: "graph", mode: "live", hideQuiet: false, collapsed: [], sessionsSort: "project", sessionsGroup: true, timelineSpan: 6 * 3600 * 1000, officeNames: "title", layout: "lr", hideLines: [], span: 24 * 3600 * 1000, legendOpen: true, shelf: true, onCanvas: [], places: { lr: {}, td: {} }, hideDesk: false, showPast: true, theme: "system",
 };
 
 function loadPrefs(): Prefs {
@@ -68,7 +70,9 @@ export const state = {
   /** Status changes (audit "status" events), loaded on demand by the timeline and office. */
   statusLog: [] as AuditRow[],
   /** Who talked to whom over a window other than the view's 24 h (the graph's longer history). */
-  wide: null as { span: number; traffic: Traffic[]; at: number } | null,
+  wide: null as { span: number; traffic: Traffic[]; past: Past[]; at: number } | null,
+  /** Every past conversation (Sessions tab, "past"), loaded on demand. */
+  past: null as Past[] | null,
   /** The processes behind the page (daemon, monitor, shims) and their builds. */
   system: null as System | null,
   systemError: "",
@@ -158,13 +162,27 @@ export async function loadTraffic(span: number): Promise<void> {
   if (wideLoading || (state.wide?.span === span && Date.now() - state.wide.at < 10000)) return;
   wideLoading = true;
   try {
-    const j = await getJson<{ traffic: Traffic[] }>(`api/traffic?since=${span ? Date.now() - span : 0}`);
-    state.wide = { span, traffic: j.traffic ?? [], at: Date.now() };
+    const j = await getJson<{ traffic: Traffic[]; past?: Past[] }>(`api/traffic?since=${span ? Date.now() - span : 0}`);
+    state.wide = { span, traffic: j.traffic ?? [], past: j.past ?? [], at: Date.now() };
     emit();
   } catch {
     /* older daemon: the graph keeps the 24 h it has */
   } finally {
     wideLoading = false;
+  }
+}
+
+let pastAt = 0;
+/** The latest past conversations (refreshed at most every 10 s). */
+export async function loadPast(): Promise<void> {
+  if (Date.now() - pastAt < 10000) return;
+  pastAt = Date.now();
+  try {
+    state.past = (await getJson<{ past: Past[] }>("api/past?limit=500")).past ?? [];
+    emit();
+  } catch {
+    /* older daemon or abx web: no past sessions */
+    state.past = [];
   }
 }
 

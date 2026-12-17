@@ -23,6 +23,32 @@ export interface Session {
   temporary?: boolean;
   registered_at?: number;
   last_seen?: number;
+  /** Its conversation (see Past); older daemons: absent. */
+  sid?: string | null;
+  /** Short name: tmux window, else session name; with `tag` it reads "CC·4f5a". */
+  handle?: string;
+  tag?: string;
+  /** A past conversation drawn as a card (History): not a live session. */
+  past?: Past;
+}
+
+/** A conversation no live session holds any more: it ended, or a new session took its address. */
+export interface Past {
+  sid: string;
+  kind: "harness" | "run";
+  addr: string;
+  project: string;
+  harness: string;
+  handle: string | null;
+  title: string | null;
+  prev_sid: string | null;
+  first_seen: number;
+  last_seen: number;
+  ended_at: number | null;
+  tag: string;
+  sent: number;
+  recv: number;
+  last: number | null;
 }
 
 export interface Message {
@@ -43,16 +69,16 @@ export interface Message {
   delivered_via: string | null;
 }
 
-export interface ProjectSpec { name: string; path?: string; upstream: string[]; label?: string; hue?: number; desk?: boolean }
+export interface ProjectSpec { name: string; path?: string; upstream: string[]; label?: string; hue?: number; desk?: boolean; formerly?: string[] }
 export interface Graph {
   cross_project: string;
   projects: Record<string, ProjectSpec>;
   links: { a: string; b: string }[];
 }
-export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string; label?: string | null; hue?: number | null; on?: boolean }
+export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string; label?: string | null; hue?: number | null; on?: boolean; to?: string; into?: string }
 export interface Proposal { id: string; from_addr: string; change: ProjectOp; reason: string | null; created_at: number }
 export interface Change { ts: number; event: string; actor: string | null; detail: any }
-export interface Traffic { from: string; to: string; requests: number; replies: number; notices: number; last: number }
+export interface Traffic { from: string; to: string; from_sid?: string | null; to_sid?: string | null; requests: number; replies: number; notices: number; last: number }
 
 export interface View {
   graph: Graph;
@@ -60,6 +86,8 @@ export interface View {
   sessions: Session[];
   teams: { project: string; flows: { from: string; to: string; label: string }[] }[];
   traffic: Traffic[];
+  /** Conversations of the 24 h traffic that no live session holds (older daemons: absent). */
+  past?: Past[];
   waits: { from: string; to: string; thread: string }[];
   changes: Change[];
   proposals: Proposal[];

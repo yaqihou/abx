@@ -109,6 +109,8 @@ export function describeOp(c: any): string {
     case "link": return `link ${c.a} ⇄ ${c.b}`;
     case "unlink": return `unlink ${c.a} ⇄ ${c.b}`;
     case "desk": return c.on === false ? `${c.project} is no longer a desk` : `make ${c.project} a desk (it talks with every project)`;
+    case "rename": return `rename ${c.project} to ${c.to}`;
+    case "merge": return `${c.project} is ${c.into} under an earlier name: merge it into ${c.into}`;
     case "style": return `show ${c.project} ${[c.label === undefined ? "" : c.label === null ? "under its own name" : `as “${c.label}”`, c.hue === undefined ? "" : c.hue === null ? "in its default colour" : "in a new colour"].filter(Boolean).join(", ")}`;
   }
   return JSON.stringify(c);

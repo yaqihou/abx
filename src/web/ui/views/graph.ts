@@ -20,10 +20,10 @@
  * the drawer for projects with no relation, and editing of project relations
  * (drag a project's + onto another, click an arrow).
  */
-import { goTab, hideMenu, messageRow, raise, projectMenu, relationMenu, runEdit, sessionMenu, showMenu, toast, who } from "../common.ts";
+import { copy, goTab, hideMenu, messageRow, raise, projectMenu, relationMenu, runEdit, sessionMenu, showMenu, toast, who } from "../common.ts";
 import { depKey, layerProjects, orderInLayers, type Layering } from "../layers.ts";
-import { activity, DAY_MS, isSelected, loadTraffic, readOnly, savePrefs, select, state } from "../store.ts";
-import type { Message, Session, View, ViewModule } from "../types.ts";
+import { activity, DAY_MS, isSelected, loadTraffic, projectNames, readOnly, savePrefs, select, state } from "../store.ts";
+import type { Message, Past, Session, View, ViewModule } from "../types.ts";
 import { ago, autoHue, autoShortName, cssVar, describeOp, esc, forgetHtml, hhmmss, homeTilde, hue, KIND_COLOR, projOf, reduceMotion, setHtml, shortName, STATUS_COLOR, syncKeyed, textW, cut } from "../util.ts";
 
 const PARTICLE_MS = 20000, LIVE_MS = 10 * 60 * 1000, FRESH_MS = 90 * 1000;
@@ -41,6 +41,8 @@ interface GNode {
   fresh?: boolean;
   // project
   name?: string; desk?: boolean; depth?: number; layer?: number; lane?: number; spec?: any; hue?: number; short?: string; count?: number; chained?: boolean; collapsed?: boolean; busy?: number;
+  /** History: past sessions of the window not drawn as cards (more than PAST_CAP). */
+  folded?: number;
   /** Layered layouts: where the user put it along its lane. */
   anchor?: number | null;
   // session
@@ -146,15 +148,45 @@ function upsertNode(id: string, kind: GNode["kind"], init: { x: number; y: numbe
   return n;
 }
 
+/** The history window's traffic and past sessions: the view's 24 h, or the longer window once it is loaded. */
+const wideFor = () => (state.prefs.span !== DAY_MS && state.wide?.span === state.prefs.span ? state.wide : null);
+const windowTraffic = (v: View) => wideFor()?.traffic ?? v.traffic;
+const windowPast = (v: View): Past[] => wideFor()?.past ?? v.past ?? [];
+/** Past cards per project; the others of the window are counted on the pill. */
+const PAST_CAP = 4;
+/** The past sessions drawn now, by their card address (`<project>/#<sid>`). */
+let pastShown = new Map<string, Past>();
+/** A past conversation as a card: a session that no longer runs, at an address of its own. */
+function pastCard(p: Past): Session {
+  const handle = p.handle || p.addr.slice(p.addr.indexOf("/") + 1);
+  return { addr: `${p.project}/#${p.sid}`, name: handle, project: p.project, harness: p.harness, status: "gone", title: p.title, role: null, focus: null, owner: null, unread: 0, sid: p.sid, handle, tag: p.tag, past: p };
+}
+/** A pill's count: its live sessions, and "+N" past ones of the window that have no card. */
+const countText = (n: { count?: number; folded?: number }) => [n.count || "", n.folded ? `+${n.folded}` : ""].filter(Boolean).join(" ");
+/** "CC·4f5a": a session's handle and the tag of its conversation. */
+export const handleTag = (s: Session) => (s.tag ? `${s.handle || s.name}·${s.tag}` : s.name);
+
 interface Conv { from: string; to: string; n: number; req: number; rep: number; not: number; last: number }
-/** Who talked to whom, counting only the kinds of message that are shown. */
-function conversations(v: View, log: Message[], hid: Set<string>): Conv[] {
+/**
+ * Who talked to whom, counting only the kinds of message that are shown.
+ * History counts by conversation: an end is the live session that holds it,
+ * its past card, or else its project (a session that ended, folded into it).
+ */
+function conversations(v: View, log: Message[], hid: Set<string>, end: (addr: string, sid: string | null | undefined) => string): Conv[] {
   const now = Date.now();
   const k = { req: hid.has("request") ? 0 : 1, rep: hid.has("reply") ? 0 : 1, not: hid.has("notify") ? 0 : 1 };
   if (state.prefs.mode === "history") {
-    const span = state.prefs.span;
-    const traffic = span !== DAY_MS && state.wide?.span === span ? state.wide.traffic : v.traffic;
-    return traffic.map((t) => ({ from: t.from, to: t.to, n: t.requests * k.req + t.replies * k.rep + t.notices * k.not, req: t.requests, rep: t.replies, not: t.notices, last: t.last })).filter((c) => c.n > 0);
+    const m = new Map<string, Conv>();
+    for (const t of windowTraffic(v)) {
+      const from = end(t.from, t.from_sid), to = end(t.to, t.to_sid);
+      const key = from + "\u0000" + to;
+      const e = m.get(key) ?? { from, to, n: 0, req: 0, rep: 0, not: 0, last: 0 };
+      e.n += t.requests * k.req + t.replies * k.rep + t.notices * k.not;
+      e.req += t.requests; e.rep += t.replies; e.not += t.notices;
+      e.last = Math.max(e.last, t.last);
+      m.set(key, e);
+    }
+    return [...m.values()].filter((c) => c.n > 0);
   }
   const m = new Map<string, Conv>();
   for (const x of log) {
@@ -173,8 +205,7 @@ interface DeskLine { desk: string; other: string; n: number; req: number; rep: n
 /** What each desk exchanged with each project in the history window (in Live too: a desk line is its standing work). */
 function deskLines(v: View, hid: Set<string>): DeskLine[] {
   if (!desks.size) return [];
-  const span = state.prefs.span;
-  const traffic = span !== DAY_MS && state.wide?.span === span ? state.wide.traffic : v.traffic;
+  const traffic = windowTraffic(v);
   const k = { req: hid.has("request") ? 0 : 1, rep: hid.has("reply") ? 0 : 1, not: hid.has("notify") ? 0 : 1 };
   const m = new Map<string, DeskLine>();
   for (const t of traffic) {
@@ -281,7 +312,27 @@ function updateGraph(v: View, log: Message[]) {
   const g = v.graph;
   const now = Date.now();
   const hid = hiddenLines();
-  const convs = conversations(v, log, hid);
+  // History: past sessions of the window, up to PAST_CAP cards a project (the latest); the rest are counted on its pill
+  const pastBySid = new Map<string, string>();
+  const foldedPast = new Map<string, number>();
+  pastShown = new Map();
+  if (state.prefs.mode === "history" && state.prefs.showPast) {
+    const byProject = new Map<string, Past[]>();
+    for (const p of windowPast(v)) byProject.set(p.project, [...(byProject.get(p.project) ?? []), p]);
+    for (const [proj, list] of byProject) {
+      list.sort((a, b) => (b.last ?? b.last_seen) - (a.last ?? a.last_seen));
+      for (const p of list.slice(0, PAST_CAP)) {
+        const card = pastCard(p);
+        pastShown.set(card.addr, p);
+        pastBySid.set(p.sid, card.addr);
+      }
+      if (list.length > PAST_CAP) foldedPast.set(proj, list.length - PAST_CAP);
+    }
+  }
+  const liveBySid = new Map(v.sessions.flatMap((s) => (s.sid ? [[s.sid, s.addr] as const] : [])));
+  // an end of a conversation: the live session that holds it, its past card, else its project
+  const end = (addr: string, sid: string | null | undefined) => (!sid ? addr : liveBySid.get(sid) ?? pastBySid.get(sid) ?? (projOf(addr) || addr));
+  const convs = conversations(v, log, hid, end);
   const waits = hid.has("wait") ? [] : v.waits ?? [];
   const talking = new Set([...convs.flatMap((c) => [c.from, c.to]), ...waits.flatMap((w) => [w.from, w.to])]);
   const sel = state.selected;
@@ -291,6 +342,8 @@ function updateGraph(v: View, log: Message[]) {
   for (const p of Object.values(g.projects)) for (const u of p.upstream) names.add(u);
   for (const l of g.links) { names.add(l.a); names.add(l.b); }
   for (const s of v.sessions) names.add(s.project);
+  for (const p of pastShown.values()) names.add(p.project);
+  for (const p of foldedPast.keys()) names.add(p);
   desks = new Set(Object.values(g.projects).filter((p) => p.desk).map((p) => p.name));
   const deskTog = root.querySelector<HTMLElement>(".gdesk-tog");
   if (deskTog) deskTog.hidden = !desks.size;
@@ -311,7 +364,7 @@ function updateGraph(v: View, log: Message[]) {
   const shelved = new Set(state.prefs.shelf ? isolated.filter((p) => !takenOut(p)) : []);
 
   const shown = (s: Session) => !shelved.has(s.project) && (!state.prefs.hideQuiet || talking.has(s.addr) || ["working", "blocked", "starting"].includes(s.status) || isSelected(s));
-  const visible = v.sessions.filter(shown);
+  const visible = [...v.sessions, ...[...pastShown.values()].map(pastCard)].filter(shown);
   const sessions = visible.filter((s) => !col.has(s.project));
   const talkingProjects = new Set([...talking].map(projOf));
   const shownProjects = [...names].filter((p) => !shelved.has(p)
@@ -336,8 +389,10 @@ function updateGraph(v: View, log: Message[]) {
     const mine = v.sessions.filter((s) => s.project === p);
     const desk = desks.has(p);
     Object.assign(n, { name: p, desk, depth: desk || L.loose.has(p) ? 0 : L.layer.get(p) ?? 0, layer: desk ? -1 : L.layer.get(p) ?? L.count, lane: desk ? 0 : laneOf.get(p) ?? 0, anchor: desk ? null : saved[p]?.at ?? null,
-      spec: g.projects[p] ?? null, hue: hue(p), short: cut(shortName(p), 24), count: mine.length, collapsed: col.has(p) && mine.length > 0, busy: mine.filter((s) => s.status === "working" || s.status === "blocked").length });
-    const extra = n.count ? textW(" " + n.count, F2) + 22 : 0;
+      spec: g.projects[p] ?? null, hue: hue(p), short: cut(shortName(p), 24), count: mine.length, collapsed: col.has(p) && mine.length > 0, busy: mine.filter((s) => s.status === "working" || s.status === "blocked").length,
+      folded: foldedPast.get(p) ?? 0 });
+    const ct = countText(n);
+    const extra = ct ? textW(" " + ct, F2) + (n.count ? 22 : 8) : 0;
     n.hw = (textW(n.short!, FP) + extra) / 2 + 14 + (n.collapsed ? 4 : 0);
     n.hh = n.collapsed ? 15 : 13;
   }
@@ -346,8 +401,10 @@ function updateGraph(v: View, log: Message[]) {
     const pn = nodes.get("p:" + s.project);
     const n = upsertNode(s.addr, "session", { x: (pn?.x ?? 0) + (Math.random() - 0.5) * 80, y: (pn?.y ?? 0) + (Math.random() - 0.5) * 80 });
     n.s = s;
-    n.l1 = cut(s.title || s.name, 34);
-    n.l2 = cut([s.title || !s.pane ? s.name : "", s.harness !== "claude-code" ? s.harness : "", s.dnd ? "do not disturb" : "", s.role ?? "", s.pane ? "" : "no tmux"].filter(Boolean).join(" · "), 40);
+    n.l1 = cut(s.title || handleTag(s), 34);
+    n.l2 = s.past
+      ? cut([handleTag(s), s.past.ended_at ? `ended ${ago(s.past.ended_at)}` : "address taken over"].join(" · "), 40)
+      : cut([s.title || !s.pane ? handleTag(s) : "", s.harness !== "claude-code" ? s.harness : "", s.dnd ? "do not disturb" : "", s.role ?? "", s.pane ? "" : "no tmux"].filter(Boolean).join(" · "), 40);
     const w = Math.max(textW(n.l1, F1), n.l2 ? textW(n.l2, F2) : 0);
     n.hw = Math.max(56, w / 2 + 26 + (s.unread ? 10 : 0));
     n.hh = n.l2 ? 21 : 14;
@@ -435,22 +492,24 @@ function nodeSvg(n: GNode): string {
     const busy = n.collapsed && n.busy ? `<circle class="busy halo" cx="${n.hw - 3}" cy="${-n.hh + 3}" r="4.5" style="fill:var(--working)"/><circle cx="${n.hw - 3}" cy="${-n.hh + 3}" r="4.5" style="fill:var(--working)"/>` : "";
     const handle = readOnly() ? "" : `<g class="handle" data-handle="${esc(n.name!)}" transform="translate(${n.hw + 12},0)"><title>drag onto another project to relate them</title><circle r="8"/><text text-anchor="middle" dy="4">+</text></g>`;
     // the fold: one click hides or shows the project's sessions
-    const cx = x0 + nameW + 10 + textW(String(n.count), F2) + 9;
+    const ct = countText(n);
+    const cx = x0 + nameW + 10 + textW(ct, F2) + 9;
     const fold = n.count ? `<g class="fold" data-fold="${esc(n.name!)}"><title>${n.collapsed ? "show its sessions" : "fold its sessions into the project"}</title><circle cx="${cx}" r="7.5"/><path d="${n.collapsed ? `M${cx - 1.5},-3.2l3.2,3.2l-3.2,3.2` : `M${cx - 3.2},-1.5l3.2,3.2l3.2,-3.2`}"/></g>` : "";
-    return `<g class="pnode${sel}${n.desk ? " desk" : ""}${n.collapsed ? " collapsed" : ""}${n.anchor != null ? " placed" : ""}" style="--h:${n.hue}" data-nid="${esc(n.id)}" data-proj="${esc(n.name!)}"><title>${esc(`${n.name}${n.desk ? " (desk: talks with every project)" : ""}\n${path}\n${n.count} live session(s)${n.collapsed ? " (folded)" : ""}\n(right-click for actions)`)}</title>
+    return `<g class="pnode${sel}${n.desk ? " desk" : ""}${n.collapsed ? " collapsed" : ""}${n.anchor != null ? " placed" : ""}" style="--h:${n.hue}" data-nid="${esc(n.id)}" data-proj="${esc(n.name!)}"><title>${esc(`${n.name}${n.desk ? " (desk: talks with every project)" : ""}\n${path}\n${n.count} live session(s)${n.collapsed ? " (folded)" : ""}${n.folded ? `\n${n.folded} more past session(s) in this window, not drawn` : ""}\n(right-click for actions)`)}</title>
       ${stack}<rect class="pill" x="${-n.hw}" y="${-n.hh}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}" style="fill:var(--p-bg);stroke:var(--p-line)"/><rect class="sheen" x="${-n.hw}" y="${-n.hh}" width="${2 * n.hw}" height="${2 * n.hh}" rx="${n.hh}"/>
       <text class="pname" x="${x0}" dy="4.2" style="fill:var(--p-text)">${esc(n.short!)}</text>
-      ${n.count ? `<text class="pcount" x="${x0 + nameW + 8}" dy="4" style="fill:var(--p-mid)">${n.count}</text>` : ""}${fold}${busy}${handle}</g>`;
+      ${ct ? `<text class="pcount" x="${x0 + nameW + 8}" dy="4" style="fill:var(--p-mid)">${n.count ? n.count : ""}${n.folded ? `<tspan class="pfolded">${n.count ? " " : ""}+${n.folded}</tspan>` : ""}</text>` : ""}${fold}${busy}${handle}</g>`;
   }
   const s = n.s!, col = STATUS_COLOR[s.status] ?? "var(--gone)";
   const sel = isSelected(s) ? " sel" : "";
-  const tip = `${state.view?.looking === s.addr ? "your terminal is here\n" : ""}${s.addr}${s.title ? "\n“" + s.title + "”" : ""}${s.owner ? "\nhelper of " + s.owner : ""}\n${s.harness} · ${s.status}${s.pane ? " · pane " + s.pane : " · not in tmux"}${s.dnd ? "\ndo not disturb" + (s.dnd_note ? ": " + s.dnd_note : "") : ""}${s.role ? "\nrole: " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}${s.unread ? `\n${s.unread} unread` : ""}\n(right-click for actions)`;
+  const p = s.past;
+  const tip = p ? `${handleTag(s)}: past session${s.title ? "\n“" + s.title + "”" : ""}\nlast address ${p.addr}\n${p.harness} · from ${new Date(p.first_seen).toLocaleString()}\n${p.ended_at ? "ended " + ago(p.ended_at) : "its address is held by another session now"}\n${p.sent} sent · ${p.recv} received in this window${p.prev_sid ? "\ncontinues an earlier conversation" : ""}\n(right-click for actions)` : `${state.view?.looking === s.addr ? "your terminal is here\n" : ""}${s.addr}${s.title ? "\n“" + s.title + "”" : ""}${s.owner ? "\nhelper of " + s.owner : ""}\n${s.harness} · ${s.status}${s.pane ? " · pane " + s.pane : " · not in tmux"}${s.dnd ? "\ndo not disturb" + (s.dnd_note ? ": " + s.dnd_note : "") : ""}${s.role ? "\nrole: " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}${s.unread ? `\n${s.unread} unread` : ""}\n(right-click for actions)`;
   const x0 = -n.hw, y0 = -n.hh, tx = x0 + 29;
   const y1 = n.l2 ? -2.5 : 4.5, dx = x0 + 17, dy = y1 - 4;
   const box = `x="${x0}" y="${y0}" width="${2 * n.hw}" height="${2 * n.hh}" rx="9"`;
   const working = s.status === "working", starting = s.status === "starting";
   const here = state.view?.looking === s.addr;
-  return `<g class="snode st-${esc(s.status)}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${here ? " looking" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
+  return `<g class="snode st-${esc(s.status)}${p ? " past" : ""}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${here ? " looking" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
     ${working || s.status === "blocked" ? `<rect class="aura" ${box}/>` : ""}
     <rect class="frame" ${box}/><rect class="sheen" ${box}/>
     ${working ? `<rect class="glint tail" pathLength="100" ${box}/><rect class="glint" pathLength="100" ${box}/>` : ""}
@@ -1041,7 +1100,14 @@ function onContextMenu(ev: MouseEvent) {
   const n = el ? nodes.get(el.dataset.nid!) : null;
   if (!n) return hideMenu();
   const free = { label: "Release (let the layout place it)", run: () => release(n), disabled: !n.pinned && n.anchor == null };
-  if (n.kind === "session") sessionMenu(ev, n.s!, [...(layered ? [] : [free]), { label: `Fold ${shortName(n.s!.project)} into one node`, run: () => toggleCollapse(n.s!.project, true) }]);
+  if (n.kind === "session" && n.s!.past) {
+    const p = n.s!.past;
+    showMenu(ev, `${n.s!.title ? n.s!.title + " · " : ""}${handleTag(n.s!)} (past)`, [
+      { label: "Copy its session id", run: () => copy(p.sid), hint: p.kind === "harness" ? "the harness's own id: claude --resume takes it" : "an id ABX gave it (the harness never reported one)" },
+      { label: `Copy its last address (${p.addr})`, run: () => copy(p.addr) },
+      ...(layered ? [] : [free]),
+    ]);
+  } else if (n.kind === "session") sessionMenu(ev, n.s!, [...(layered ? [] : [free]), { label: `Fold ${shortName(n.s!.project)} into one node`, run: () => toggleCollapse(n.s!.project, true) }]);
   else if (n.kind === "project") projectMenu(ev, n.name!, [
     free,
     n.count ? { label: n.collapsed ? "Show its sessions" : "Fold its sessions into the project", run: () => toggleCollapse(n.name!) } : { label: "No live sessions", run: () => {}, disabled: true },
@@ -1313,6 +1379,13 @@ function setLayout(layout: "lr" | "td" | "free") {
   syncToolbar();
   rerender();
 }
+function setPast(on: boolean) {
+  state.prefs.showPast = on;
+  savePrefs();
+  syncToolbar();
+  autoFit = true;
+  rerender();
+}
 function setMode(mode: "live" | "history") {
   state.prefs.mode = mode;
   savePrefs();
@@ -1365,6 +1438,8 @@ function syncToolbar() {
   root.querySelector(".gspan-wrap")!.classList.toggle("on", state.prefs.mode === "history");
   (root.querySelector(".gspan") as HTMLSelectElement).value = String(SPANS.some((s) => s[0] === state.prefs.span) ? state.prefs.span : DAY_MS);
   (root.querySelector(".quiet") as HTMLInputElement).checked = state.prefs.hideQuiet;
+  (root.querySelector(".pastOn") as HTMLInputElement).checked = state.prefs.showPast;
+  (root.querySelector(".gpast-tog") as HTMLElement).hidden = state.prefs.mode !== "history";
   (root.querySelector(".deskon") as HTMLInputElement).checked = !state.prefs.hideDesk;
   (root.querySelector(".gdesk-tog") as HTMLElement).hidden = !desks.size;
   for (const b of root.querySelectorAll<HTMLElement>("[data-layout]")) b.setAttribute("aria-pressed", String(b.dataset.layout === state.prefs.layout));
@@ -1429,7 +1504,15 @@ function renderSelection(v: View) {
       ${look}
       <div style="margin-top:6px">${live.map((s) => `<div class="row"><span>${who(s.addr)}</span><span class="dim">${esc(s.status)}</span></div>`).join("") || `<div class="dim">no live sessions</div>`}</div>
       <div style="margin-top:6px">${list("uses", ups)}${list("used by", downs)}${list("linked with", links)}${list(`desk work (${spanLabel()})`, deskPartners.get(p) ?? [])}</div>
-      <div class="actions"><button data-goto="projects">edit relations</button>${live.length ? `<button data-collapse="${esc(p)}">${collapsed().has(p) ? "show sessions" : "fold sessions"}</button>` : ""}</div>`;
+      ${spec?.formerly?.length ? `<div class="row"><span class="dim" title="earlier names: history under them is this project's">formerly</span><span class="mono">${spec.formerly.map(esc).join(", ")}</span></div>` : ""}
+      <div class="actions"><button data-goto="projects">edit relations</button>${live.length ? `<button data-collapse="${esc(p)}">${collapsed().has(p) ? "show sessions" : "fold sessions"}</button>` : ""}</div>
+      ${ro ? "" : `<div class="merge" title="this project is another one under an earlier name (a moved or renamed folder): its relations and history join that one, and its name becomes a former name there"><select class="gmerge" aria-label="Merge ${esc(p)} into"><option value="">merge into…</option>${projectNames(v).filter((x) => x !== p).map((x) => `<option value="${esc(x)}">${esc(shortName(x))}${shortName(x) !== x ? ` (${esc(x)})` : ""}</option>`).join("")}</select><button data-merge="${esc(p)}" class="danger" disabled>merge</button></div>`}`;
+  } else if (sel?.kind === "session" && pastShown.has(sel.addr)) {
+    const p = pastShown.get(sel.addr)!, s = pastCard(p);
+    const kv = (k: string, val: string) => val ? `<dt>${k}</dt><dd>${val}</dd>` : "";
+    html = `<h3 style="color:var(--gone)">Past session</h3><div class="row"><b>${esc(s.title || handleTag(s))}</b><button data-close class="ghost" title="Clear the selection (Esc)" aria-label="Clear the selection">✕</button></div>
+      <dl class="kv">${kv("name", esc(handleTag(s)))}${kv("last address", `<span class="mono">${esc(p.addr)}</span>`)}${kv("harness", esc(p.harness))}${kv("session id", `<span class="mono">${esc(p.sid)}</span>`)}${kv("from", esc(new Date(p.first_seen).toLocaleString()))}${kv("ended", p.ended_at ? esc(ago(p.ended_at)) : "no: another session holds its address now")}${kv(spanLabel(), `${p.sent} sent · ${p.recv} received${p.last ? ` · last ${esc(ago(p.last))}` : ""}`)}${kv("continues", p.prev_sid ? `<span class="mono">${esc(p.prev_sid)}</span>` : "")}</dl>
+      <div class="dim">A conversation that no longer runs. Its history stays its own: a new session at the same address starts with none. Resume it with <code>claude --resume ${esc(p.kind === "harness" ? p.sid : "…")}</code>.</div>`;
   } else if (sel?.kind === "session") {
     const s = v.sessions.find((x) => x.addr === sel.addr);
     if (s) {
@@ -1444,6 +1527,9 @@ function renderSelection(v: View) {
   // do not redraw under a name being typed
   const typing = document.activeElement as HTMLElement | null;
   if (typing?.classList.contains("gname") && box.contains(typing) && typing.dataset.proj === (sel?.kind === "project" ? sel.name : "")) return;
+  // nor under a merge being chosen
+  const merging = box.querySelector<HTMLSelectElement>(".gmerge");
+  if (merging?.value && sel?.kind === "project" && box.querySelector<HTMLElement>("[data-merge]")?.dataset.merge === sel.name) return;
   setHtml(box, html);
 }
 function saveLabel(inp: HTMLInputElement) {
@@ -1478,6 +1564,7 @@ export const graphView: ViewModule = {
             <button data-mode="live" title="conversations of the last 10 minutes and open waits (L)"><span class="dot"></span>Live</button>
             <span class="gspan-wrap" title="everyone who talked in a longer window (H)"><span class="lbl">History</span><select class="gspan" aria-label="History window">${SPANS.map(([ms, label]) => `<option value="${ms}">${label}</option>`).join("")}</select></span>
           </span>
+          <label class="tog gpast-tog" title="History: draw sessions that ended, or whose address a new session took, as faded cards (P); up to ${PAST_CAP} a project, the others are counted on its pill"><input type="checkbox" class="pastOn"> past sessions</label>
           <label class="tog" title="hide sessions that are idle and have no conversation in this view (Q)"><input type="checkbox" class="quiet"> hide quiet</label>
           <label class="tog gdesk-tog" title="draw the lines between desks and the others: desk exchanges, conversations, waits and their moving dots (B)" hidden><input type="checkbox" class="deskon"> desk lines</label>
           <span class="seg" role="group" aria-label="Layout">
@@ -1508,6 +1595,7 @@ export const graphView: ViewModule = {
             <div class="sep"></div>
             <div class="row-dim"><i class="sdot" style="--c:var(--idle)"></i>idle <i class="sdot" style="--c:var(--working)"></i>working <i class="sdot" style="--c:var(--blocked)"></i>blocked</div>
             <div class="row-dim"><i class="sdot" style="--c:var(--starting)"></i>starting <i class="sdot" style="--c:var(--gone)"></i>gone · dashed card: helper</div>
+            <div class="row-dim">faded card: past session (History); +N on a project: more of them</div>
             <div class="row-dim">moving dot: a message of the last 20 s</div>
             <div class="actions"><button type="button" data-lines="all">show all</button><button type="button" data-lines="projects" title="only the project relations: no conversations">relations only</button></div>
           </div>
@@ -1563,6 +1651,7 @@ export const graphView: ViewModule = {
     el.querySelector(".gspan-wrap")!.addEventListener("pointerdown", () => { if (state.prefs.mode !== "history") setMode("history"); });
     span.addEventListener("focus", () => { if (state.prefs.mode !== "history") setMode("history"); });
     el.querySelector(".deskon")!.addEventListener("change", (e) => setDeskLines((e.target as HTMLInputElement).checked));
+    el.querySelector(".pastOn")!.addEventListener("change", (e) => setPast((e.target as HTMLInputElement).checked));
     el.querySelector(".quiet")!.addEventListener("change", (e) => {
       state.prefs.hideQuiet = (e.target as HTMLInputElement).checked;
       savePrefs();
@@ -1611,8 +1700,19 @@ export const graphView: ViewModule = {
       if (b.dataset.raise) return void raise(b.dataset.raise);
       if (b.dataset.goto) return goTab(b.dataset.goto);
       if (b.dataset.collapse) return toggleCollapse(b.dataset.collapse);
+      if (b.dataset.merge) {
+        const into = (root.querySelector(".gmerge") as HTMLSelectElement | null)?.value;
+        if (into) return void runEdit({ kind: "project", change: { op: "merge", project: b.dataset.merge, into } }).then((ok) => ok && select({ kind: "project", name: into }));
+        return;
+      }
       if (b.dataset.decide) return void runEdit({ kind: "decide", id: b.dataset.decide, approve: !!b.dataset.ok });
       if (b.dataset.hue !== undefined && state.selected?.kind === "project") return void runEdit({ kind: "project", change: { op: "style", project: state.selected.name, hue: b.dataset.hue === "" ? null : Number(b.dataset.hue) } });
+    });
+    side.addEventListener("change", (e) => {
+      const m = e.target as HTMLSelectElement;
+      if (!m.classList.contains("gmerge")) return;
+      const btn = side.querySelector<HTMLButtonElement>("[data-merge]");
+      if (btn) { btn.disabled = !m.value; btn.textContent = m.value ? `merge into ${shortName(m.value)}` : "merge"; }
     });
     side.addEventListener("keydown", (e) => {
       const t = e.target as HTMLInputElement;
@@ -1646,6 +1746,7 @@ export const graphView: ViewModule = {
     const k = e.key.toLowerCase();
     if (k === "l") setMode("live");
     else if (k === "h") setMode("history");
+    else if (k === "p") { if (state.prefs.mode !== "history") return false; setPast(!state.prefs.showPast); }
     else if (k === "q") { state.prefs.hideQuiet = !state.prefs.hideQuiet; savePrefs(); syncToolbar(); autoFit = true; rerender(); }
     else if (k === "b") { if (desks.size) setDeskLines(!!state.prefs.hideDesk); else return false; }
     else if (k === "r") relayout();
@@ -1658,6 +1759,6 @@ export const graphView: ViewModule = {
     else return false;
     return true;
   },
-  shortcuts: [["L", "live: the last 10 minutes"], ["H", "history: the window chosen next to it"], ["Q", "hide quiet sessions"], ["B", "desk lines on or off (when there are desks)"], ["Y", "layout: layers left to right, top to bottom, free"],
+  shortcuts: [["L", "live: the last 10 minutes"], ["H", "history: the window chosen next to it"], ["P", "history: past sessions on or off"], ["Q", "hide quiet sessions"], ["B", "desk lines on or off (when there are desks)"], ["Y", "layout: layers left to right, top to bottom, free"],
     ["C / E", "projects only / all sessions"], ["G", "open or close the legend"], ["D", "open or close the drawer of isolated projects"], ["F", "fit the graph in the window"], ["R", "lay the graph out again"]],
 };
