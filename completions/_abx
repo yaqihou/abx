@@ -1,0 +1,20 @@
+#compdef abx
+# zsh completion for abx (Agent Bridge Exchange).
+# The candidates come from the command itself (`abx __complete -- <words>`),
+# so this file does not go stale when commands change or sessions come and go.
+# Registered with: my-apps-cc completions add abx --zsh completions/_abx --bash completions/abx.bash
+
+local -a cands
+local line want ret=1
+for line in "${(@f)$(abx __complete -- "${(@Q)words[2,CURRENT]}" 2>/dev/null)}"; do
+  case $line in
+    (:files|:dirs) want=${line#:} ;;
+    (?*) cands+=("${${line%%$'\t'*}//:/\\:}:${line#*$'\t'}") ;;
+  esac
+done
+(( $#cands )) && _describe -t values 'abx' cands && ret=0
+case $want in
+  (files) _files && ret=0 ;;
+  (dirs) _files -/ && ret=0 ;;
+esac
+return ret

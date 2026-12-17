@@ -489,9 +489,12 @@ abx dnd [on|off] [<project/name>] [-m WHY]       do not disturb (in an agent's p
 abx raise <addr> [--no-pointer]                  focus a session's terminal window and move the mouse onto it
 abx doctor [<pane> --tmux SOCKET]                abx whoami     abx forget <addr>
 abx shim | abx hook <event>                      (internal)
+abx __complete -- <words>                        (internal) tab completion
 ```
 
-Every command supports `--json` and `--instance`. Inside an agent's pane, `abx send` sends as that session; elsewhere it sends as `human`.
+Every command supports `--json` and `--instance`.
+
+**Tab completion.** `completions/_abx` (zsh) and `completions/abx.bash` only run `abx __complete -- <words>`, which answers from the command tree in `src/complete.ts` (`value<TAB>description` a line, or `:files`/`:dirs`). Projects come from the graph file; session addresses from abxd, asked only if its socket answers `/health`, with an 800 ms limit: completing never starts or waits on the daemon. A test keeps each flag's kind (switch or value) in step with `BOOL_FLAGS`. The files are installed through Central Command's registry (`my-apps-cc completions add abx ...`). Inside an agent's pane, `abx send` sends as that session; elsewhere it sends as `human`.
 
 ### 11.3 Harness setup (via `abx install`)
 

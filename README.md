@@ -41,6 +41,8 @@ abx install codex            # MCP server + notify program (your old notify stil
 abx doctor                   # check the setup
 ```
 
+**Tab completion** (zsh, bash): commands, flags, projects and session addresses. Install it through Central Command, from this folder: `my-apps-cc completions add abx --zsh completions/_abx --bash completions/abx.bash`, then `exec zsh`.
+
 Each install is idempotent, backs up every file it edits (`*.abx-backup`), and supports `--dry-run`. `abx uninstall claude|codex` reverts it. You can also skip the build and run from the source tree with `bun src/cli.ts …`; `abx install` records whichever command you used.
 
 `dist/abx` is always built from the last commit (HEAD, exported to a scratch folder), never from uncommitted edits: a commit is a deployment. To try work in progress through `~/.local/bin/abx`, run `sh scripts/build-dist.sh --working-tree`; the next commit that changes the sources builds HEAD again.

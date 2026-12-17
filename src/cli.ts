@@ -16,7 +16,7 @@ import "./build.ts"; // read this process's build when it starts, before the fil
 
 const BOOL_FLAGS = new Set([
   "json", "all", "both", "blocking", "follow", "peek", "dry-run", "matrix", "dot", "mermaid", "help", "h",
-  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "central-command", "shims",
+  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "central-command", "shims", "off", "stdin",
 ]);
 
 interface Args {
@@ -121,6 +121,7 @@ Daemon & setup
   whoami                             the ABX session of the current pane
 
 Internal
+  __complete -- <words>              tab completion (completions/_abx, completions/abx.bash)
   shim                               stdio MCP server (launched by the harness)
   hook <event>                       harness hook entry point
 
@@ -157,6 +158,11 @@ function sessionRow(s: Session & { unread?: number; title?: string | null; dnd?:
 }
 
 async function main(argv: string[]): Promise<number> {
+  if (argv[0] === "__complete") {
+    // Tab completion (completions/_abx, completions/abx.bash): the raw words, before parsing.
+    const { printCompletions } = await import("./complete.ts");
+    return printCompletions(argv.slice(1));
+  }
   const a = parseArgs(argv);
   if (typeof a.flags.instance === "string") process.env.ABX_INSTANCE = a.flags.instance;
   const json = !!a.flags.json;
@@ -918,4 +924,4 @@ if (import.meta.main) {
     });
 }
 
-export { main, parseArgs };
+export { BOOL_FLAGS, main, parseArgs };
