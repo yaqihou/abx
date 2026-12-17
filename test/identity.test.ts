@@ -138,6 +138,13 @@ describe("project aliases", () => {
     expect(readFileSync(file, "utf8")).toContain("formerly: [ Lib-Local ]");
   });
 
+  test("a one-line entry becomes a block when it gets a former name", () => {
+    const file = join(tmp(), "projects.yaml");
+    writeFileSync(file, "projects:\n  bench: { label: Bench, desk: true }\n");
+    applyProjectOp(file, { op: "merge", project: "00-bench", into: "bench" });
+    expect(readFileSync(file, "utf8")).toBe("projects:\n  bench:\n    label: Bench\n    desk: true\n    formerly: [ 00-bench ]\n");
+  });
+
   test("an alias that is a project of its own is ignored", () => {
     const g = parseGraph("projects:\n  a:\n    formerly: [b]\n  b: {}\n");
     expect(aliasMap(g).size).toBe(0);

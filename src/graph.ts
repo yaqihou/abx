@@ -870,6 +870,8 @@ function renameInSeq(map: YAML.YAMLMap, key: string, from: string, to: string): 
 }
 
 function addToSeq(doc: YAML.Document, map: YAML.YAMLMap, key: string, value: string): void {
+  // a one-line project entry ({ label: X, desk: true }) would grow into a sprawling flow map: write it as a block
+  if (key === "formerly") map.flow = false;
   let seq = map.get(key, true) as any;
   if (YAML.isScalar(seq)) {
     map.set(key, doc.createNode([String((seq as YAML.Scalar).value)]));
