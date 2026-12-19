@@ -88,9 +88,24 @@ describe("shim over MCP", () => {
   test("tools are listed, channel capability only for claude", async () => {
     const tools = await alice.client.listTools();
     expect(tools.tools.map((t) => t.name)).toContain("abx_send");
+    expect(tools.tools.map((t) => t.name)).toContain("abx_ask_user");
     expect((bob.client.getServerCapabilities() as any).experimental?.["claude/channel"]).toBeDefined();
     expect((alice.client.getServerCapabilities() as any).experimental?.["claude/channel"]).toBeUndefined();
     expect(bob.client.getInstructions()).toContain("ABX");
+  });
+
+  test("abx_ask_user: ask, list, answer, close", async () => {
+    const asked = await call(alice, "abx_ask_user", { title: "Ship on Friday?", kind: "decision", options: ["yes", "no"], blocking: true });
+    expect(asked).toContain("on the user's to-do list");
+    const id = /\b(a-[a-z0-9]+)\b/.exec(asked)![1]!;
+    expect(await call(alice, "abx_ask_user", { op: "list" })).toContain("Ship on Friday?");
+    // the human answers through the daemon (what the monitor and abx asks answer do)
+    srv.broker.answerAsk(id, "yes");
+    expect(await call(alice, "abx_ask_user", { op: "list" })).toContain("no open asks");
+    const second = await call(alice, "abx_ask_user", { title: "Which region?" });
+    const id2 = /\b(a-[a-z0-9]+)\b/.exec(second)![1]!;
+    expect(await call(alice, "abx_ask_user", { op: "close", id: id2, note: "eu-west, said in the terminal" })).toContain("done");
+    expect(await call(bob, "abx_ask_user", { op: "close", id: id2 })).toContain("already done");
   });
 
   test("whoami and peers", async () => {

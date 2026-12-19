@@ -98,6 +98,43 @@ export interface Message {
 
 export const HUMAN = "human";
 
+/**
+ * Something a session needs from its user: a decision, some input, a
+ * direction, a clarification, a review, or an action only the user can take.
+ * The user's to-do list (abx asks, the monitor's To do tab) collects them
+ * from every session. The ask is also a request to "human" (thread_id), so an
+ * answer is an ordinary reply that reaches the session the usual way.
+ */
+export const ASK_KINDS = ["decision", "input", "direction", "clarify", "review", "action"] as const;
+export type AskKind = (typeof ASK_KINDS)[number];
+/** open; answered (the user, through ABX); done (the session: settled, e.g. answered in its terminal); dismissed (the user: no answer coming); withdrawn (the session: no longer needed). */
+export type AskState = "open" | "answered" | "done" | "dismissed" | "withdrawn";
+
+export interface Ask {
+  id: string;
+  from_addr: string;
+  /** The conversation that asked (it may have moved address since). */
+  from_sid: string | null;
+  project: string;
+  kind: AskKind;
+  title: string;
+  detail: string;
+  /** For a decision: the choices it offers (the user may still write something else). */
+  options: string[];
+  /** The session cannot go on until it is answered. */
+  blocking: boolean;
+  state: AskState;
+  /** The request to "human" that carries it. */
+  thread_id: string | null;
+  message_id: string | null;
+  /** The user's answer, or the note that closed it. */
+  outcome: string | null;
+  closed_by: string | null;
+  created_at: number;
+  updated_at: number;
+  closed_at: number | null;
+}
+
 export interface ApiError {
   error: string;
   code: string;

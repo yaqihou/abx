@@ -126,6 +126,11 @@ describe("web monitor", () => {
     expect(v.graph.projects.api).toBeUndefined();
     expect(v.graph.projects.app.upstream).toEqual([]);
     expect((await edit({ kind: "nope" }, { "x-abx-token": token })).status).toBe(400);
+    // asks: answering or dismissing an unknown one is the daemon's 404, passed on as a failed edit
+    const answer = await edit({ kind: "answer", id: "a-nothere", answer: "x" }, { "x-abx-token": token });
+    expect(answer.status).toBe(400);
+    expect(((await answer.json()) as any).error).toContain("no ask");
+    expect(Array.isArray(((await (await fetch(base + "/api/view")).json()) as any).asks)).toBe(true);
     const raise = await edit({ kind: "raise", addr: "nobody/here" }, { "x-abx-token": token });
     expect(raise.status).toBe(409);
     expect(((await raise.json()) as any).note).toContain("no live session");

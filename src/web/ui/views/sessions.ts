@@ -4,7 +4,7 @@
  * selected session's terminal; j/k move the selection.
  */
 import { projChip, raise, sessionMenu, statusPill } from "../common.ts";
-import { activity, loadPast, readOnly, savePrefs, select, state } from "../store.ts";
+import { activity, asksOf, loadPast, readOnly, savePrefs, select, state } from "../store.ts";
 import type { Past, Session, ViewModule } from "../types.ts";
 import { ago, esc, setHtml } from "../util.ts";
 
@@ -94,7 +94,7 @@ function render() {
       const isSel = sel?.kind === "session" && sel.addr === s.addr;
       const since = s.status_at ? ` <span class="faint">${esc(ago(s.status_at).replace(" ago", ""))}</span>` : "";
       return `<tr class="row-s st-${esc(s.status)}${isSel ? " sel" : ""}" tabindex="0" aria-selected="${isSel}" data-addr="${esc(s.addr)}">
-        <td><div class="tname">${esc(s.title || s.name)}${s.owner ? `<span class="tag helper" title="helper of ${esc(s.owner)}">helper</span>` : ""}${s.dnd ? `<span class="tag dnd" title="do not disturb${s.dnd_note ? ": " + esc(s.dnd_note) : ""}: other sessions cannot start a thread with it">dnd</span>` : ""}${s.pane ? "" : `<span class="tag notmux" title="not in tmux (ssh or a plain terminal)">no tmux</span>`}${s.harness !== "claude-code" ? `<span class="tag">${esc(s.harness)}</span>` : ""}</div><div class="taddr">${esc(s.addr)}${s.tag ? " · " + esc(`${s.handle || s.name}·${s.tag}`) : ""}${s.pane ? " · " + esc(s.pane) : ""}</div></td>
+        <td><div class="tname">${esc(s.title || s.name)}${s.owner ? `<span class="tag helper" title="helper of ${esc(s.owner)}">helper</span>` : ""}${asksOf(s.addr).length ? `<span class="tag ask" title="${esc(asksOf(s.addr).map((x) => "• " + x.title).join("\n"))}\n(To do tab)">needs you${asksOf(s.addr).length > 1 ? " · " + asksOf(s.addr).length : ""}</span>` : ""}${s.dnd ? `<span class="tag dnd" title="do not disturb${s.dnd_note ? ": " + esc(s.dnd_note) : ""}: other sessions cannot start a thread with it">dnd</span>` : ""}${s.pane ? "" : `<span class="tag notmux" title="not in tmux (ssh or a plain terminal)">no tmux</span>`}${s.harness !== "claude-code" ? `<span class="tag">${esc(s.harness)}</span>` : ""}</div><div class="taddr">${esc(s.addr)}${s.tag ? " · " + esc(`${s.handle || s.name}·${s.tag}`) : ""}${s.pane ? " · " + esc(s.pane) : ""}</div></td>
         <td>${projChip(s.project)}</td>
         <td>${statusPill(s)}${since}</td>
         <td>${esc(s.role ?? "")}${s.focus ? `<div class="faint">› ${esc(s.focus)}</div>` : s.role ? "" : `<span class="faint">—</span>`}</td>

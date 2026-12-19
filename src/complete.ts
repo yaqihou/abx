@@ -45,6 +45,17 @@ export const TREE: Node = {
     adopt: { desc: "take a helper over (it becomes a user session)", args: ["addr"], flags: { to: ["new owner", "addr"], ...json } },
     dnd: { desc: "do not disturb", args: [["on", "off"], "addr"], flags: { message: ["why", "any"], ...json } },
     forget: { desc: "drop a session record", args: ["addr"], flags: json },
+    asks: {
+      desc: "your to-do list: what sessions need from you",
+      flags: { all: "also closed ones (7 days)", ...json },
+      subs: {
+        ls: { desc: "open asks", flags: { all: "also closed ones (7 days)", ...json } },
+        show: { desc: "one ask in full", args: ["any"], flags: json },
+        answer: { desc: "answer an ask", args: ["any"], flags: { message: ["the answer", "any"], ...json } },
+        dismiss: { desc: "no answer coming (the session is told)", args: ["any"], flags: { message: ["why", "any"], ...json } },
+        done: { desc: "settled elsewhere", args: ["any"], flags: { message: ["note", "any"], ...json } },
+      },
+    },
     spawn: {
       desc: "start a helper session in tmux",
       args: ["projectOrDir", "any"],

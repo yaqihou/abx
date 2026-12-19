@@ -82,7 +82,9 @@ The address (`api/cc-12`) is ABX's own identifier. Next to it, ABX shows the nam
 
 ## Using it
 
-Agents get these MCP tools: `abx_send`, `abx_reply`, `abx_inbox`, `abx_peers`, `abx_wait`, `abx_whoami`, `abx_graph` and `abx_graph_change`.
+Agents get these MCP tools: `abx_send`, `abx_reply`, `abx_inbox`, `abx_peers`, `abx_wait`, `abx_whoami`, `abx_ask_user`, `abx_graph` and `abx_graph_change`.
+
+When a session needs you (a decision, input, a direction, a clarification, a review, or something only you can do), it records it with `abx_ask_user`. Every session's asks land on one to-do list: the monitor's **To do** tab, or `abx asks` in a terminal. Answer there and the answer reaches the session as a message; or jump to its terminal and answer it there.
 
 From the terminal:
 
@@ -91,6 +93,8 @@ abx ls                                   # sessions, status, unread
 abx send handoff-x "Need created_at on /v2/orders" -m "See docs/contract-x.md"
 abx send app/@reviewer "Status?"         # address by role
 abx inbox                                # your (human) inbox
+abx asks                                 # your to-do list: what sessions need from you
+abx asks answer a-k3x9q2 -m "Use SQLite" # answer one (a number picks that option)
 abx log --follow                         # message stream
 abx log --thread t-3kx9q2                # one conversation
 abx watch                                # live dashboard: graph + sessions + messages
@@ -164,9 +168,10 @@ Agents see their part through `abx_peers`: teammates with role, status and focus
 
 ### Watching it
 
-`abx web` serves a monitor at `http://127.0.0.1:7878/` (`--port` to change it; `--read-only` for no edits). Its tabs (keys 1–6):
+`abx web` serves a monitor at `http://127.0.0.1:7878/` (`--port` to change it; `--read-only` for no edits). Its tabs (keys 1–8):
 
-- **Graph**: session cards grouped by project, projects in dependency order; **Live** (who is talking now) or **24 h history**; hide quiet sessions, collapse projects. Hover a message to light up who talked, click a node to filter. Drag a project's **+** onto another to relate them; click an arrow to remove it.
+- **Graph**: session cards grouped by project, projects in dependency order; **Live** (who is talking now) or **24 h history**; hide quiet sessions, collapse projects. Hover a message to light up who talked, click a node to filter. Drag a project's **+** onto another to relate them; click an arrow to remove it. A session that waits for you wears an orange ring and a **?** bubble.
+- **To do**: what sessions need from you, from all of them in one list; answer in place, or raise the session's terminal.
 - **Sessions**: a sortable, searchable table; Enter raises the selected session.
 - **Projects**: proposals to approve, relations as editable cards, and a relation matrix with the traffic between projects.
 - **Messages**: conversations by thread, as a chat.

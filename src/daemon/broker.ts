@@ -26,7 +26,7 @@ import { mergeFlows, patternFlows, type Flow, type Member, type Pattern, type Te
 import { newId } from "../ids.ts";
 import type { Proposal } from "../db.ts";
 import { frameMessage, nudgeText, withTitle } from "../format.ts";
-import { HUMAN, sidTag, type Harness, type Identity, type Kind, type Message, type Session, type Status } from "../types.ts";
+import { ASK_KINDS, HUMAN, sidTag, type Ask, type AskKind, type Harness, type Identity, type Kind, type Message, type Session, type Status } from "../types.ts";
 import { detectFor, nativeName, promptIsEmpty, sessionTitle } from "../detect/rules.ts";
 import * as tmux from "../tmux.ts";
 import { claudeSessionName } from "../native.ts";
@@ -43,7 +43,24 @@ export const LIMITS = {
   nudgeCooldownMs: 120 * 1000,
   maxNudges: 3,
   goneAfterMs: 30 * 1000,
+  /** Asks (the user's to-do list): per session, and their sizes. */
+  openAsks: 10,
+  askOptions: 8,
+  askOptionChars: 200,
+  /** The request that carries an ask stays deliverable this long (the ask itself never expires). */
+  askTtlMs: 30 * 24 * 60 * 60 * 1000,
 };
+
+/** How long a closed ask stays on the monitor's list. */
+export const ASKS_DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface AskInput {
+  kind?: string | null;
+  title?: string | null;
+  detail?: string | null;
+  options?: unknown;
+  blocking?: boolean;
+}
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"]);
@@ -138,6 +155,8 @@ export interface GraphView {
   traffic_window_s: number;
   changes: { ts: number; event: string; actor: string | null; detail: any }[];
   proposals: Proposal[];
+  /** What sessions need from the user: open asks, and those closed in the last 24 h (newest first). */
+  asks: Ask[];
   /** The session whose pane the user's terminal shows (the tmux client with the latest input, within 15 min); null if none. */
   looking: string | null;
 }
@@ -393,6 +412,121 @@ export class Broker {
       });
     }
     return { changed, proposal: { ...prop, state: approve ? "approved" : "rejected" } };
+  }
+
+  // ---------------- asks: the user's to-do list ----------------
+
+  /** Asks as the monitor shows them: open ones, and those closed since a time; under the address their session has now. */
+  asks(closedSince?: number, opts: { open?: boolean } = {}): Ask[] {
+    const live = new Map(this.store.listSessions().flatMap((s) => (s.sid && s.status !== "gone" ? [[s.sid, s.addr] as const] : [])));
+    return this.store.listAsks({ closedSince, ...opts }).map((a) => ({ ...a, from_addr: (a.from_sid && live.get(a.from_sid)) || this.currentAddr(a.from_addr) }));
+  }
+
+  private askBody(a: Pick<Ask, "id" | "kind" | "detail" | "options" | "blocking">): string {
+    return [
+      a.detail || "",
+      a.options.length ? `Options:\n${a.options.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}` : "",
+      `(${a.kind}${a.blocking ? ", the session waits on it" : ""}; ask ${a.id}. Answer in the monitor's To do tab, or: abx asks answer ${a.id} -m "...")`,
+    ].filter(Boolean).join("\n\n");
+  }
+
+  /**
+   * A session puts something on its user's to-do list. The same title again
+   * (while open) updates that ask instead of adding one. It also goes to the
+   * human as a request, so the answer is a reply in its thread.
+   */
+  openAsk(from: string, inp: AskInput): { ask: Ask; created: boolean; note: string } {
+    if (from === HUMAN) throw new AbxError("forbidden", "the human answers asks; sessions open them", 403);
+    const s = this.store.getSession(from);
+    if (!s) throw new AbxError("unknown_sender", `${from} is not registered`, 404);
+    const title = String(inp.title ?? "").replace(/\s+/g, " ").trim();
+    if (!title) throw new AbxError("bad_ask", "an ask needs a title: one line saying what you need from the user");
+    if (title.length > LIMITS.subjectChars) throw new AbxError("too_long", `title is over ${LIMITS.subjectChars} characters; put the rest in detail`);
+    const detail = String(inp.detail ?? "").trim();
+    if (Buffer.byteLength(detail) > LIMITS.bodyBytes) throw new AbxError("too_large", `detail is over ${LIMITS.bodyBytes} bytes; put large content in a file and name it`);
+    const raw = Array.isArray(inp.options) ? inp.options : inp.options == null ? [] : [inp.options];
+    const options = raw.map((o) => String(o ?? "").trim()).filter(Boolean);
+    if (options.length > LIMITS.askOptions) throw new AbxError("bad_ask", `at most ${LIMITS.askOptions} options`);
+    if (options.some((o) => o.length > LIMITS.askOptionChars)) throw new AbxError("too_long", `an option is over ${LIMITS.askOptionChars} characters`);
+    const kindIn = String(inp.kind ?? "").trim().toLowerCase() || (options.length ? "decision" : "input");
+    if (!(ASK_KINDS as readonly string[]).includes(kindIn)) throw new AbxError("bad_ask", `unknown kind "${kindIn}" (${ASK_KINDS.join(", ")})`);
+    const kind = kindIn as AskKind;
+    const blocking = !!inp.blocking;
+
+    const mine = this.store.listAsks({ open: true }).filter((a) => a.from_addr === from || (!!s.sid && a.from_sid === s.sid));
+    const same = mine.find((a) => a.title.toLowerCase() === title.toLowerCase());
+    if (same) {
+      this.store.updateAsk(same.id, { kind, detail, options, blocking, from_addr: from });
+      this.store.audit("ask_update", from, { id: same.id });
+      return { ask: this.store.getAsk(same.id)!, created: false, note: `updated ask ${same.id} (already on the user's to-do list)` };
+    }
+    if (mine.length >= LIMITS.openAsks) {
+      throw new AbxError("too_many_open", `${from} has ${mine.length} open asks: close the settled ones first (abx_ask_user op=close)`, 429);
+    }
+    const now = Date.now();
+    const id = `a-${Math.random().toString(36).slice(2, 8)}`;
+    const sent = this.send({ from, to: HUMAN, kind: "request", subject: `[${kind}] ${title}`, body: this.askBody({ id, kind, detail, options, blocking }), ttl_s: LIMITS.askTtlMs / 1000 });
+    const ask: Ask = {
+      id, from_addr: from, from_sid: s.sid ?? null, project: s.project, kind, title, detail, options, blocking, state: "open",
+      thread_id: sent.message.thread_id, message_id: sent.message.id, outcome: null, closed_by: null, created_at: now, updated_at: now, closed_at: null,
+    };
+    this.store.addAsk(ask);
+    this.store.audit("ask", from, { id, kind, title, blocking });
+    this.log(`ask ${id} from ${from}: ${title}`);
+    return { ask, created: true, note: `on the user's to-do list as ${id}` };
+  }
+
+  /** Is this ask the actor's own (by address, or by its conversation after a rename)? */
+  private ownsAsk(actor: string, a: Ask): boolean {
+    if (a.from_addr === actor || this.currentAddr(a.from_addr) === actor) return true;
+    const s = this.store.getSession(actor);
+    return !!s?.sid && s.sid === a.from_sid;
+  }
+
+  private findAsk(id: string): Ask {
+    const a = this.store.getAsk(String(id ?? "").trim());
+    if (!a) throw new AbxError("unknown_ask", `no ask ${id}`, 404);
+    return a;
+  }
+
+  /**
+   * Close an ask. Its session: done (settled, e.g. the user answered in its
+   * terminal) or withdrawn (no longer needed). The human: dismissed (no answer
+   * coming; the session is told) or done.
+   */
+  closeAsk(actor: string, id: string, state?: string | null, note?: string | null): { ask: Ask; note: string } {
+    const a = this.findAsk(id);
+    if (a.state !== "open") return { ask: a, note: `${a.id} is already ${a.state}` };
+    const human = actor === HUMAN;
+    if (!human && !this.ownsAsk(actor, a)) throw new AbxError("forbidden", `${a.id} belongs to ${a.from_addr}; only it or the human closes it`, 403);
+    const st = (state || (human ? "dismissed" : "done")) as Ask["state"];
+    const allowed = human ? ["dismissed", "done"] : ["done", "withdrawn"];
+    if (!allowed.includes(st)) throw new AbxError("bad_state", `${human ? "the human" : "a session"} closes an ask as ${allowed.join(" or ")}`);
+    const text = String(note ?? "").trim().slice(0, LIMITS.bodyBytes) || null;
+    this.store.closeAsk(a.id, st as any, actor, text);
+    // the request that carried it is settled too: it leaves the human's inbox and open requests
+    if (a.message_id) {
+      this.store.markAnswered(a.message_id);
+      this.store.markRead([a.message_id], "ask-closed");
+    }
+    this.store.audit("ask_close", actor, { id: a.id, state: st });
+    const to = this.currentAddr(a.from_addr);
+    if (human && st === "dismissed" && this.store.getSession(to)) {
+      this.send({ from: HUMAN, to, kind: "notify", subject: `Ask ${a.id} dismissed: ${a.title}`.slice(0, LIMITS.subjectChars), body: `The user dismissed this ask: no answer is coming through ABX.${text ? `\nNote: ${text}` : ""} Decide how to go on, or ask again in your terminal.` });
+    }
+    return { ask: this.store.getAsk(a.id)!, note: `${a.id} ${st}` };
+  }
+
+  /** The human answers an ask: a reply in its thread, delivered to the session like any message. */
+  answerAsk(id: string, answer: string): { ask: Ask; note: string } {
+    const a = this.findAsk(id);
+    const text = String(answer ?? "").trim();
+    if (!text) throw new AbxError("empty", "the answer is empty");
+    if (a.state !== "open") throw new AbxError("closed", `${a.id} is already ${a.state}`, 409);
+    if (!a.message_id) throw new AbxError("unknown_message", `${a.id} has no thread to answer in`, 409);
+    const r = this.send({ from: HUMAN, to: "", kind: "reply", reply_to: a.message_id, subject: `Re: ${a.title}`.slice(0, LIMITS.subjectChars), body: text });
+    // send() closed it as answered (a human reply in an ask's thread)
+    return { ask: this.store.getAsk(a.id)!, note: `answered ${a.id}: ${r.note}` };
   }
 
   // ---------------- team (layer 2) ----------------
@@ -983,6 +1117,14 @@ export class Broker {
       for (const m of this.store.thread(parent.thread_id)) {
         if (m.kind === "request" && m.to_addr === from && !m.answered_at) this.store.markAnswered(m.id);
       }
+      // the human answering an ask's thread (web, abx asks answer, abx reply) answers the ask
+      if (from === HUMAN) {
+        const ask = this.store.askByThread(parent.thread_id);
+        if (ask?.state === "open") {
+          this.store.closeAsk(ask.id, "answered", HUMAN, body);
+          this.store.audit("ask_answered", HUMAN, { id: ask.id, to });
+        }
+      }
     }
     this.store.audit("send", from, { id, to, kind, thread: msg.thread_id, rule: d.rule });
     this.log(`${kind} ${id} ${from} -> ${to}: ${subject}`);
@@ -1410,6 +1552,7 @@ export class Broker {
     this.reportStatus(addr, "gone", `ended-by:${actor}`);
     this.store.setConnected(addr, false);
     this.store.audit("end", actor, { addr });
+    for (const a of this.asks(undefined, { open: true }).filter((x) => x.from_addr === addr)) this.store.closeAsk(a.id, "withdrawn", actor, "the session was ended");
     this.log(`${actor} ended ${addr}`);
     return { ended: addr, note: `${addr} ended` };
   }
@@ -1652,6 +1795,7 @@ export class Broker {
         .auditSince(["project_add", "project_remove", "project_depend", "project_undepend", "project_link", "project_unlink", "project_style", "project_desk", "proposal"], Date.now() - 24 * 3600 * 1000)
         .slice(-20),
       proposals: this.store.listProposals("pending"),
+      asks: this.asks(Date.now() - ASKS_DONE_WINDOW_MS),
       looking: this.lookingAt(sessions),
     };
   }

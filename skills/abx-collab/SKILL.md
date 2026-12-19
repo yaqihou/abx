@@ -5,7 +5,7 @@ description: Collaborate with other coding-agent sessions (Claude Code, Codex, .
 
 # Collaborating through ABX
 
-ABX connects agent sessions by name. You have these MCP tools: `abx_peers`, `abx_send`, `abx_reply`, `abx_inbox`, `abx_wait`, `abx_whoami`, `abx_graph`, `abx_graph_change`.
+ABX connects agent sessions by name. You have these MCP tools: `abx_peers`, `abx_send`, `abx_reply`, `abx_inbox`, `abx_wait`, `abx_whoami`, `abx_ask_user`, `abx_graph`, `abx_graph_change`.
 
 Between Claude Code sessions, Claude Code's own `SendMessage` also works: ABX checks it against the project graph before it runs and records it, so it shows in the log and the graph. If ABX refuses it, the reason says what to do (usually: record the project relation, then send again). Use `abx_send` for sessions of other harnesses (Codex, ...), for a thread you want to `abx_wait` on, or when the user's setup routes everything through ABX (`native_messages: redirect`).
 
@@ -19,6 +19,7 @@ Sessions belong to **projects** (taken from the repository they run in). You can
 - For sessions in the same tmux, `abx_peers` also says where each one is ("next to you, on your right", "next window"). Use it when the user points at a session by its place.
 - A peer marked **do not disturb** is in use by its user: send it nothing new (ABX refuses). Set the mark on yourself only when your user asks: `abx_whoami(dnd=true)`; they can also type `/abx-dnd` and `/abx-dnd off`.
 - When a flow says your results go to someone (e.g. `reports to rev`), send your result there when you finish.
+- When you need your user (a decision, input, a direction, a clarification, a review, or an action only they can take), also record it: `abx_ask_user(kind, title, detail, options, blocking)`. It lands on the user's to-do list with every other session's asks; their answer comes back as an ABX message. If they answer you in your terminal instead, close it: `abx_ask_user(op=close, id, note)`.
 
 ## Asking a peer
 

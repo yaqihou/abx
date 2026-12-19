@@ -2,8 +2,9 @@
 
 `abx web` opens a page in your browser that shows what your agent sessions are
 doing and who talks to whom. It reads the ABX daemon's state; the only changes
-it makes are the ones you ask for (project relations, ending a helper,
-forgetting a session record, raising a terminal).
+it makes are the ones you ask for (answering what a session asked you,
+project relations, ending a helper, forgetting a session record, raising a
+terminal).
 
 ## Start it
 
@@ -18,12 +19,13 @@ while you look at it, and pauses while its browser tab is hidden.
 
 ## The header
 
-- **Tabs**: Graph, Sessions, Projects, Messages, Timeline, Office, System. Keys `1` to `7`.
+- **Tabs**: Graph, To do, Sessions, Projects, Messages, Timeline, Office, System. Keys `1` to `8`.
+  The **To do** tab carries the number of things sessions wait for you on (red when one of them blocks its session).
 - **Restart needed**: this chip shows when the daemon or the monitor still runs
   an older build than the one on disk. Click it for the System tab, which says
   what to do.
 - **Summary chips**: sessions, how many are working, blocked (waiting on you),
-  open blocking requests, and proposals waiting for your decision. Click a
+  open blocking requests, **to do** (what sessions asked you), and proposals waiting for your decision. Click a
   chip to go to the tab that shows them. The page title starts with the
   number of things that wait on you, so you can see it from another tab.
 - **Connection**: a green dot and "live" when the page is up to date. If the
@@ -138,6 +140,39 @@ Who works with whom. Projects are pills; their sessions are cards.
   remove it.
 - Wheel to zoom; drag the background to pan; `F` fits the graph again.
 
+### To do
+
+What your sessions need from you, from every session in one list: a
+**decision** (pick between options), **input** (a value, an ID, a name), a
+**direction**, a **clarification**, a **review**, or an **action** only you
+can take (log in, grant access). Sessions put them here themselves, with the
+`abx_ask_user` tool, so the questions no longer hide in terminals you are not
+looking at. Asks that block their session come first, then the oldest.
+
+Each card says who asks (with its status), how long ago, and what it needs.
+Then:
+
+- **Answer here**: type in the box (or click an option to fill it in) and
+  **Send answer** (`Ctrl+Enter`). The answer goes to the session as a reply in
+  the ask's thread, delivered like any ABX message, and the card leaves the list.
+- **Raise terminal**: jump to the session's window to answer there. The
+  session takes the ask off the list itself once your answer there settles it.
+- **Conversation**: the ask's thread in Messages.
+- **Mark done**: settled some other way. **Dismiss**: no answer is coming; the
+  session is told. Both ask for a second click.
+
+**show closed** lists those answered or closed in the last 24 hours. Select a
+session or project in another tab to narrow the list to it.
+
+Elsewhere, a session that asked you something stands out: in the Graph its
+card gets a marching orange ring and a **?** speech bubble (click the bubble
+for its asks here), in Sessions a **needs you** tag, in the Office a **?**
+bubble over its head; its menu has *Show what it needs from you*.
+
+In a terminal: `abx asks` lists them, `abx asks show <id>`, `abx asks answer
+<id> -m "..."` (a number picks that option), `abx asks dismiss <id>`, `abx
+asks done <id>`.
+
 ### Sessions
 
 Every session in a table: sort by any column, search, filter by status, group
@@ -218,13 +253,15 @@ in force for the current tab.
 
 | Key | Does |
 |---|---|
-| `1` – `7` | Switch tab |
+| `1` – `8` | Switch tab |
 | `←` / `→` | Previous / next tab, when a tab has the focus |
 | `?` | Show the shortcuts |
 | `T` | Change theme: system, light, dark |
 | `Esc` | Close a menu or dialog; clear the field; clear the selection |
 | `Enter` / `Space` | Open the focused row or card |
-| `/` | Search (Sessions, Messages) |
+| `/` | Search (To do, Sessions, Messages) |
+| `a` | Answer the first open ask (To do) |
+| `Ctrl+Enter` | Send the answer you are typing (To do) |
 | `j` / `k` | Next / previous row (Sessions, Messages) |
 | `Enter` | Raise the selected session's terminal (Sessions) |
 | `L` / `H` | Live / history over the chosen window (Graph) |

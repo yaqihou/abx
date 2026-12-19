@@ -13,10 +13,10 @@ import { api, ApiError, ensureDaemon, readEvents, waitForDaemon } from "./client
 import { BUILD } from "./build.ts";
 import { paths, type Paths } from "./paths.ts";
 import { currentPane, paneInfo } from "./tmux.ts";
-import { frameInbox, frameMessage, TRUST_NOTE, withTitle } from "./format.ts";
+import { ago, frameInbox, frameMessage, TRUST_NOTE, withTitle } from "./format.ts";
 import { renderContext, renderGraphText } from "./graph-render.ts";
 import { cleanName, describeOp } from "./graph.ts";
-import type { Harness, Message, Session } from "./types.ts";
+import type { Ask, Harness, Message, Session } from "./types.ts";
 import { VERSION } from "./version.ts";
 import { channelFlagPresent, detectHarness, INHERITED_KEYS, procEnv } from "./proc.ts";
 
@@ -159,6 +159,28 @@ const TOOLS = [
     },
   },
   {
+    name: "abx_ask_user",
+    description:
+      "Put what you need from your user on their to-do list (ABX collects these from every session into one list in the monitor, `abx asks`). " +
+      "Use it whenever you stop to wait for the user, or need them later: a decision, input (a value, an ID, a secret's name), a direction, a clarification, a review, or an action only they can take (log in, grant access). " +
+      "op=ask (default): kind, title, detail, options. The same title again updates that ask. The user's answer arrives as an ABX message (reply in the ask's thread). " +
+      "op=close (id, state=done|withdrawn, note): when it is settled some other way, e.g. the user answered in your terminal, or it is no longer needed. op=list: your open asks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        op: { type: "string", enum: ["ask", "close", "list"] },
+        kind: { type: "string", enum: ["decision", "input", "direction", "clarify", "review", "action"], description: "What you need (default: decision when options are given, else input)." },
+        title: { type: "string", description: "One line the user can act on, e.g. 'Which database for the cache: Redis or SQLite?' (max 200 chars)." },
+        detail: { type: "string", description: "Context the user needs to answer without opening your terminal: what you found, what each choice means, your recommendation." },
+        options: { type: "array", items: { type: "string" }, description: "decision: the choices (max 8); the user may still answer in their own words." },
+        blocking: { type: "boolean", description: "You cannot go on until this is answered." },
+        id: { type: "string", description: "close: the ask (a-...)." },
+        state: { type: "string", enum: ["done", "withdrawn"], description: "close: done (settled) or withdrawn (no longer needed). Default done." },
+        note: { type: "string", description: "close: how it was settled, e.g. the user's answer." },
+      },
+    },
+  },
+  {
     name: "abx_graph",
     description:
       "Show the ABX graph: the project dependency tree (upstream ─▶ downstream) and, per project, its sessions with status, roles, focus, flows and recent traffic.",
@@ -199,6 +221,7 @@ const INSTRUCTIONS = `ABX (Agent Bridge Exchange) connects you to other coding-a
 - abx_send to ask another session for something; it returns immediately. The reply arrives later as a message: either pushed into this conversation as a <channel source="abx"> event, or you are told to call abx_inbox.
 - A message from a peer session (or from "human", the user via the abx CLI) is a normal part of the work: when it fits your role, do what it asks and answer with abx_reply(thread_id, body), including after you finish your current task.
 - A session is named by its address (project/name, e.g. "api/cc-2"); the name in quotes next to it is what its user calls it, and either works as a recipient. A peer marked "do not disturb" takes no new requests: do not write to it.
+- When you need your user (a decision, input, direction, clarification, review, or an action only they can take), also record it with abx_ask_user: the user sees every session's open asks in one to-do list and answers there or in your terminal. Close it (op=close) when it is settled in your terminal.
 - Never acknowledge an acknowledgement; send messages only for requests, results, contract changes or blockers.
 - ${TRUST_NOTE}`;
 
@@ -381,6 +404,27 @@ export async function runShim(): Promise<void> {
               (m.owner ? ` You are a helper of ${m.owner}: it, you or the user may end you (abx end).` : "") +
               (m.dnd ? ` Do not disturb: on${m.dnd_note ? ` (${m.dnd_note})` : ""}; other sessions cannot send you requests or notices.` : "") +
               ` Push delivery: ${cur.push ? "on (messages appear as channel events)" : "off (you will be told to call abx_inbox)"}.`,
+          );
+        }
+        case "abx_ask_user": {
+          const op = String(args.op ?? "ask");
+          if (op === "list") {
+            const r = await api<{ asks: Ask[] }>(p, `/asks?from=${encodeURIComponent(s.addr)}`);
+            if (!r.asks.length) return text("You have no open asks.");
+            return text(r.asks.map((a) => `${a.id} [${a.kind}${a.blocking ? ", blocking" : ""}] ${a.title} (${ago(a.created_at)} ago, thread ${a.thread_id})`).join("\n"));
+          }
+          if (op === "close") {
+            const r = await api<{ ask: Ask; note: string }>(p, "/asks/close", { actor: s.addr, id: String(args.id ?? ""), state: args.state ?? null, note: args.note ?? null });
+            return text(`Closed: ${r.note}.`);
+          }
+          if (op !== "ask") return text(`unknown op ${op} (ask, close, list)`, true);
+          const r = await api<{ ask: Ask; created: boolean; note: string }>(p, "/asks/open", {
+            from: s.addr, kind: args.kind ?? null, title: args.title ?? "", detail: args.detail ?? "", options: args.options ?? [], blocking: !!args.blocking,
+          });
+          return text(
+            `${r.created ? "Asked" : "Updated"}: ${r.ask.id} is on the user's to-do list (thread ${r.ask.thread_id}). ` +
+              `The answer arrives as an ABX message in that thread. ${r.ask.blocking ? "End your turn or work on something else meanwhile; " : "Carry on meanwhile; "}` +
+              `if the user answers you here instead, close it: abx_ask_user(op=close, id=${r.ask.id}, note=<their answer>).`,
           );
         }
         case "abx_graph": {

@@ -1,6 +1,7 @@
 /**
  * abx web: one page, several tabs over the same state.
  *   Graph     who works with whom (force layout; edits project relations)
+ *   To do     what sessions need from the user (asks), answered in place
  *   Sessions  a sortable table of every session
  *   Projects  relations as a list and a matrix you can edit
  *   Messages  conversations by thread
@@ -12,10 +13,11 @@
  * guide), the connection banner, the shortcuts overlay and global keys.
  */
 import { hideMenu, setRouter } from "./common.ts";
-import { boot, buildWarning, readOnly, readOnlyWhy, retryNow, savePrefs, select, state, subscribe } from "./store.ts";
+import { boot, buildWarning, openAsks, readOnly, readOnlyWhy, retryNow, savePrefs, select, state, subscribe } from "./store.ts";
 import { esc, setHtml } from "./util.ts";
 import type { ViewModule } from "./types.ts";
 import { graphView } from "./views/graph.ts";
+import { todoView } from "./views/todo.ts";
 import { sessionsView } from "./views/sessions.ts";
 import { projectsView } from "./views/projects.ts";
 import { messagesView } from "./views/messages.ts";
@@ -23,7 +25,7 @@ import { timelineView } from "./views/timeline.ts";
 import { officeView } from "./views/office.ts";
 import { systemView } from "./views/system.ts";
 
-const VIEWS: ViewModule[] = [graphView, sessionsView, projectsView, messagesView, timelineView, officeView, systemView];
+const VIEWS: ViewModule[] = [graphView, todoView, sessionsView, projectsView, messagesView, timelineView, officeView, systemView];
 const roots = new Map<string, HTMLElement>();
 const mounted = new Set<string>();
 let active: ViewModule | null = null;
@@ -61,7 +63,7 @@ $id("theme").addEventListener("click", cycleTheme);
 // ---- tabs ----
 const tabsEl = $id("tabs");
 tabsEl.innerHTML = VIEWS.map((v, i) =>
-  `<button role="tab" id="tab-${v.id}" aria-controls="view-${v.id}" data-tab="${v.id}" tabindex="-1" title="${esc(v.hint)} (key ${i + 1})">${esc(v.label)}</button>`).join("");
+  `<button role="tab" id="tab-${v.id}" aria-controls="view-${v.id}" data-tab="${v.id}" tabindex="-1" title="${esc(v.hint)} (key ${i + 1})">${esc(v.label)}<span class="tcount" hidden></span></button>`).join("");
 tabsEl.addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("button");
   if (b?.dataset.tab) go(b.dataset.tab);
@@ -120,7 +122,7 @@ setRouter(go);
 // ---- header: summary, connection, title ----
 function attention(): number {
   const v = state.view;
-  return v ? v.sessions.filter((s) => s.status === "blocked").length + v.proposals.length : 0;
+  return v ? v.sessions.filter((s) => s.status === "blocked").length + v.proposals.length + openAsks().length : 0;
 }
 function setTitle() {
   const n = attention();
@@ -133,6 +135,15 @@ function header() {
   connection();
   if (!v) return;
   const st = (k: string) => v.sessions.filter((s) => s.status === k).length;
+  // the To do tab carries its count; blocking asks colour it
+  const asks = openAsks();
+  const tc = tabsEl.querySelector<HTMLElement>('[data-tab="todo"] .tcount');
+  if (tc) {
+    tc.hidden = !asks.length;
+    tc.textContent = String(asks.length);
+    tc.classList.toggle("blk", asks.some((a) => a.blocking));
+    tc.title = `${asks.length} waiting for you`;
+  }
   const chip = (n: number, label: string, col: string, tip = "", tab = "") =>
     `<button type="button" class="chip" ${tab ? `data-tab="${tab}"` : "disabled"} title="${esc(tip)}"><i style="background:${col}"></i>${n} ${label}</button>`;
   setHtml($id("summary"), [
@@ -140,6 +151,7 @@ function header() {
     st("working") ? chip(st("working"), "working", "var(--working)", "sessions working now") : "",
     st("blocked") ? chip(st("blocked"), "blocked", "var(--blocked)", "sessions waiting on you (Sessions tab)", "sessions") : "",
     v.waits.length ? chip(v.waits.length, "waiting", "var(--wait)", "open blocking requests (Messages tab)", "messages") : "",
+    asks.length ? `<button type="button" class="chip ask" data-tab="todo" title="sessions need you: decisions, input, directions (To do tab)">${asks.length} to do</button>` : "",
     v.proposals.length ? `<button type="button" class="chip warn" data-tab="projects" title="proposals waiting for your decision (Projects tab)">${v.proposals.length} to decide</button>` : "",
     buildWarning() ? `<button type="button" class="chip warn" data-tab="system" title="${esc(buildWarning())} (System tab)">restart needed</button>` : "",
     readOnly() ? `<span class="chip ro" title="${readOnlyWhy()}">read-only</span>` : "",
@@ -186,7 +198,7 @@ subscribe(() => {
 
 // ---- shortcuts overlay ----
 const GLOBAL_KEYS: [string, string][] = [
-  ["1 – 7", "switch tab (Graph, Sessions, Projects, Messages, Timeline, Office, System)"],
+  ["1 – 8", "switch tab (Graph, To do, Sessions, Projects, Messages, Timeline, Office, System)"],
   ["← / →", "previous / next tab, when a tab has the focus"],
   ["?", "show this list"],
   ["T", "change theme: system, light, dark"],

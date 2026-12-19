@@ -9,7 +9,7 @@
  * Replay plays back the last hours, statuses included, at a chosen speed.
  */
 import { goTab, raise, sessionMenu, projectMenu } from "../common.ts";
-import { loadStatusLog, readOnly, savePrefs, select, sessionOf, state } from "../store.ts";
+import { asksOf, openAsks, loadStatusLog, readOnly, savePrefs, select, sessionOf, state } from "../store.ts";
 import type { Message, Session, ViewModule } from "../types.ts";
 import { cssVar, cut, esc, hhmmss, hue, KIND_COLOR, projOf, reduceMotion, setHtml, shortName, textW } from "../util.ts";
 import { openThread } from "./messages.ts";
@@ -111,11 +111,14 @@ function person(s: Session, status: string, now: number): string {
   const mail = s.unread ? `<g transform="translate(-40,-4)"><rect x="-8" y="-6" width="16" height="11" rx="1.5" fill="#f2e7c9"/><path d="M-8,-6 L0,1 L8,-6" fill="none" stroke="#b9a777" stroke-width="1"/>
       <circle cx="8" cy="-7" r="5.5" fill="var(--note)"/><text x="8" y="-4.5" text-anchor="middle" style="font:700 8px var(--sans);fill:#fff">${s.unread}</text></g>` : "";
   const alert = status === "blocked" ? `<g class="of-alert"><circle cx="0" cy="-66" r="10" fill="var(--blocked)"/><text x="0" y="-61.5" text-anchor="middle" style="font:800 13px var(--sans);fill:#fff">!</text></g>` : "";
+  // it asked the user something (To do tab): a speech bubble with a question mark over its head
+  const asks = replay || s.addr === "human" ? 0 : asksOf(s.addr).length;
+  const ask = asks && status !== "gone" ? `<g class="of-ask" transform="translate(${status === "blocked" ? 24 : 0},-66)"><g><path d="M-12,-10h24a4,4 0 0 1 4,4v10a4,4 0 0 1-4,4h-9l-3,5l-3,-5h-9a4,4 0 0 1-4,-4v-10a4,4 0 0 1 4,-4z" fill="var(--ask)"/><text x="0" y="3.5" text-anchor="middle" style="font:800 11px var(--sans);fill:#fff">?${asks > 1 ? asks : ""}</text></g></g>` : "";
   const zzz = sleepy ? `<g class="zzz" transform="translate(12,-50)"><text>z</text><text x="5" y="-4">z</text><text x="10" y="-8">Z</text></g>` : "";
   const name = cut(sName(s), 22);
   const nw = Math.max(60, textW(name, FONT) + 18);
   const statusWord = status === "blocked" ? "waiting for you" : status;
-  const sub = `${s.owner ? "helper · " : ""}${statusWord}`;
+  const sub = `${s.owner ? "helper · " : ""}${asks && status !== "blocked" ? "needs you" : statusWord}`;
   const sel = state.selected?.kind === "session" && state.selected.addr === s.addr ? " sel" : "";
   const tip = `${s.addr}${s.title ? "\n“" + s.title + "”" : ""}\n${status}${s.dnd ? " · do not disturb" : ""}${s.role ? " · " + s.role : ""}${s.focus ? "\nfocus: " + s.focus : ""}\n(click: select · double-click: raise · right-click: actions)`;
   return `<g class="of-person st-${esc(status)}${sel}" data-addr="${esc(s.addr)}"><title>${esc(anonymize ? "agent" : tip)}</title>
@@ -123,15 +126,15 @@ function person(s: Session, status: string, now: number): string {
     ${body}${laptop}
     <rect x="-60" y="4" width="120" height="8" rx="2.5" fill="#5e4837"/><rect x="-56" y="12" width="112" height="26" rx="2" fill="#3d2f25"/>
     <rect x="-52" y="38" width="5" height="10" fill="#2e231c"/><rect x="47" y="38" width="5" height="10" fill="#2e231c"/>
-    ${mug}${mail}${alert}${zzz}
+    ${mug}${mail}${alert}${ask}${zzz}
     <rect class="of-nameplate" x="${-nw / 2}" y="50" width="${nw}" height="19" rx="5"/>
     <text class="of-name" x="0" y="63.5" text-anchor="middle">${esc(name)}</text>
-    <text class="of-sub" x="0" y="81" text-anchor="middle" style="${status === "blocked" ? "fill:var(--blocked)" : status === "working" ? "fill:var(--working)" : ""}">${esc(sub)}</text></g>`;
+    <text class="of-sub" x="0" y="81" text-anchor="middle" style="${status === "blocked" ? "fill:var(--blocked)" : asks ? "fill:var(--ask)" : status === "working" ? "fill:var(--working)" : ""}">${esc(sub)}</text></g>`;
 }
 
 function youPerson(): string {
   const s: Session = { addr: "human", name: "you", project: "", harness: "claude-code", status: "idle", title: "you", role: null, focus: null, owner: null, unread: 0 };
-  const waiting = (state.view?.sessions ?? []).filter((x) => x.status === "blocked").length + (state.view?.proposals.length ?? 0);
+  const waiting = (state.view?.sessions ?? []).filter((x) => x.status === "blocked").length + (state.view?.proposals.length ?? 0) + openAsks().length;
   return person({ ...s, unread: state.view?.proposals.length ?? 0 }, waiting ? "working" : "idle", Date.now()).replace('class="of-person st-', 'class="of-person you st-');
 }
 

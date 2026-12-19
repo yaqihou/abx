@@ -629,3 +629,89 @@ describe("project rename", () => {
     expect(code(() => b.endSession("desk/boss", helper.addr, true))).toBe("ok");
   });
 });
+
+describe("asks: the user's to-do list", () => {
+  test("a session asks; the ask is a request to the human and shows in the view", () => {
+    reg("app");
+    const r = b.openAsk("default/app", { title: "Redis or SQLite for the cache?", detail: "both work", options: ["Redis", "SQLite"], blocking: true });
+    expect(r.created).toBe(true);
+    expect(r.ask.kind).toBe("decision"); // options given, no kind
+    expect(r.ask.state).toBe("open");
+    const m = b.store.getMessage(r.ask.message_id!)!;
+    expect(m.to_addr).toBe("human");
+    expect(m.kind).toBe("request");
+    expect(m.body).toContain("2. SQLite");
+    expect(b.view().asks.map((a) => a.id)).toEqual([r.ask.id]);
+    // the same title again updates it
+    const again = b.openAsk("default/app", { title: "redis or sqlite for the cache?", detail: "now with numbers", options: ["Redis", "SQLite", "neither"] });
+    expect(again.created).toBe(false);
+    expect(again.ask.id).toBe(r.ask.id);
+    expect(again.ask.options).toHaveLength(3);
+    expect(b.view().asks).toHaveLength(1);
+  });
+
+  test("checks: title, kind, sender, options", () => {
+    reg("app");
+    expect(code(() => b.openAsk("default/app", { title: "" }))).toBe("bad_ask");
+    expect(code(() => b.openAsk("default/app", { title: "x", kind: "chat" }))).toBe("bad_ask");
+    expect(code(() => b.openAsk("default/nobody", { title: "x" }))).toBe("unknown_sender");
+    expect(code(() => b.openAsk("human", { title: "x" }))).toBe("forbidden");
+    expect(code(() => b.openAsk("default/app", { title: "x", options: Array.from({ length: 9 }, (_, i) => `o${i}`) }))).toBe("bad_ask");
+    expect(b.openAsk("default/app", { title: "API key name?" }).ask.kind).toBe("input");
+  });
+
+  test("the human answers: a reply in the thread reaches the session and closes the ask", () => {
+    reg("app");
+    const { ask } = b.openAsk("default/app", { title: "Which branch?", kind: "direction" });
+    const r = b.answerAsk(ask.id.slice(-4), "main, please");
+    expect(r.ask.state).toBe("answered");
+    expect(r.ask.outcome).toBe("main, please");
+    const inbox = b.inbox("default/app");
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]!.kind).toBe("reply");
+    expect(inbox[0]!.thread_id).toBe(ask.thread_id!);
+    expect(b.store.getMessage(ask.message_id!)!.answered_at).not.toBeNull();
+    expect(code(() => b.answerAsk(ask.id, "again"))).toBe("closed");
+  });
+
+  test("a plain reply from the human in the ask's thread answers it too (abx reply)", () => {
+    reg("app");
+    const { ask } = b.openAsk("default/app", { title: "OK to delete the old table?", kind: "review" });
+    b.send({ from: "human", to: "", kind: "reply", reply_to: ask.message_id, subject: "Re", body: "yes" });
+    expect(b.store.getAsk(ask.id)!.state).toBe("answered");
+  });
+
+  test("closing: the session (done, withdrawn), the human (dismissed, the session is told); nobody else", () => {
+    reg("app");
+    reg("other");
+    const a1 = b.openAsk("default/app", { title: "one" }).ask;
+    const a2 = b.openAsk("default/app", { title: "two" }).ask;
+    expect(code(() => b.closeAsk("default/other", a1.id))).toBe("forbidden");
+    expect(code(() => b.closeAsk("default/app", a1.id, "dismissed"))).toBe("bad_state");
+    expect(b.closeAsk("default/app", a1.id, null, "answered in the terminal").ask.state).toBe("done");
+    // its request leaves the human's inbox
+    expect(b.store.getMessage(a1.message_id!)!.read_at).not.toBeNull();
+    expect(b.closeAsk("human", a2.id, null, "not now").ask.state).toBe("dismissed");
+    const told = b.inbox("default/app");
+    expect(told.map((m) => m.subject).join()).toContain("dismissed");
+    expect(b.view().asks.filter((a) => a.state === "open")).toHaveLength(0);
+    // closed ones stay on the list for a day
+    expect(b.view().asks).toHaveLength(2);
+  });
+
+  test("a renamed session keeps its asks", () => {
+    const s = reg("app");
+    b.bindHarnessId(s.addr, "conv-1");
+    const { ask } = b.openAsk("default/app", { title: "Which port?" });
+    b.register({ name: "api", project: "default", harness: "claude-code", pid: s.pid, previous: "default/app" });
+    b.bindHarnessId("default/api", "conv-1");
+    expect(b.view().asks[0]!.from_addr).toBe("default/api");
+    expect(b.closeAsk("default/api", ask.id).ask.state).toBe("done");
+  });
+
+  test("too many open asks are refused", () => {
+    reg("app");
+    for (let i = 0; i < LIMITS.openAsks; i++) b.openAsk("default/app", { title: `q${i}` });
+    expect(code(() => b.openAsk("default/app", { title: "one more" }))).toBe("too_many_open");
+  });
+});

@@ -3,7 +3,7 @@
  *
  * Claude Code (settings.json hooks, command `abx hook <event>`, JSON on stdin):
  *   session-start   -> link the harness session id / transcript to the ABX session
- *   prompt-submit   -> status working (+ a short "you have mail" context line)
+ *   prompt-submit   -> status working (+ a short "you have mail" line, and the session's open asks)
  *   stop            -> status idle; if unread messages exist, block the stop and hand them over
  *   notification    -> status blocked (permission prompt) or idle (idle prompt)
  *   pretool-sendmessage -> route Claude Code's native SendMessage to ABX sessions through abx_send (native_messages)
@@ -19,7 +19,13 @@ import { paths } from "./paths.ts";
 import { currentPane } from "./tmux.ts";
 import { ancestors, harnessFromArgv } from "./proc.ts";
 import { frameInbox } from "./format.ts";
-import type { Message, Session } from "./types.ts";
+import type { Ask, Message, Session } from "./types.ts";
+
+/** Context for a user prompt in a session with open asks: close what the prompt settles. */
+export function askReminder(asks: Ask[]): string {
+  const list = asks.slice(0, 5).map((a) => `${a.id} "${a.title}"`).join("; ");
+  return `[ABX] Your open asks on the user's to-do list: ${list}${asks.length > 5 ? ` (+${asks.length - 5} more)` : ""}. If this message settles one, close it: abx_ask_user(op=close, id, note).`;
+}
 
 async function readStdin(): Promise<any> {
   if (process.stdin.isTTY) return {};
@@ -69,19 +75,18 @@ export async function runHook(event: string, argv: string[]): Promise<number> {
         const input = await readStdin();
         const r = await withTimeout(api<{ ok: boolean; addr?: string }>(p, "/status", { ...ident, status: "working", source: "hook:prompt-submit", hsid: input.session_id ?? null }));
         if (!r?.addr) return 0;
+        const lines: string[] = [];
         const who2 = await withTimeout(api<{ session: Session | null }>(p, "/whoami", { addr: r.addr }));
-        if (who2?.session?.push) return 0;
-        const inbox = await withTimeout(api<{ messages: Message[] }>(p, "/inbox", { addr: r.addr, mark_read: false }));
-        const n = inbox?.messages.length ?? 0;
-        if (n > 0) {
-          process.stdout.write(
-            JSON.stringify({
-              hookSpecificOutput: {
-                hookEventName: "UserPromptSubmit",
-                additionalContext: `[ABX] ${n} unread message(s) from other agent sessions are waiting. Call abx_inbox when it fits your current task.`,
-              },
-            }),
-          );
+        if (!who2?.session?.push) {
+          const inbox = await withTimeout(api<{ messages: Message[] }>(p, "/inbox", { addr: r.addr, mark_read: false }));
+          const n = inbox?.messages.length ?? 0;
+          if (n > 0) lines.push(`[ABX] ${n} unread message(s) from other agent sessions are waiting. Call abx_inbox when it fits your current task.`);
+        }
+        // the user is typing here: this may settle what the session asked them (keeps their to-do list true)
+        const asks = await withTimeout(api<{ asks: Ask[] }>(p, `/asks?from=${encodeURIComponent(r.addr)}`));
+        if (asks?.asks.length) lines.push(askReminder(asks.asks));
+        if (lines.length) {
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: lines.join("\n") } }));
         }
         return 0;
       }

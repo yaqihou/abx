@@ -10,7 +10,7 @@ import { ago, frameInbox, messageLine, withTitle } from "./format.ts";
 import { renderDependencyTree, renderDot, renderGraphText, renderMatrix, renderMermaid, type ViewData } from "./graph-render.ts";
 import { deriveProject, describeOp, downstreamOf, initGraphFile, linksOf, loadGraph, projectNames, upstreamOf } from "./graph.ts";
 import { describePattern, type TeamState } from "./team.ts";
-import { HUMAN, type Message, type Session } from "./types.ts";
+import { HUMAN, type Ask, type Message, type Session } from "./types.ts";
 import { VERSION } from "./version.ts";
 import "./build.ts"; // read this process's build when it starts, before the file on disk can change
 
@@ -78,6 +78,12 @@ Sessions & messages
   dnd [on|off] [<addr>] [-m WHY]     do not disturb: other sessions cannot start a thread with it
                                      (in an agent's pane: that session, as /abx-dnd does; else name one)
   forget <addr>                      drop a session record
+  asks [--all]                       your to-do list: what sessions need from you (decisions, input,
+                                     directions, ...); --all: also those closed in the last 7 days
+  asks show <id>                     one ask in full
+  asks answer <id> [-m TEXT | TEXT]  answer it (a reply in its thread; a number picks that option)
+  asks dismiss <id> [-m WHY]         no answer coming (the session is told)
+  asks done <id> [-m NOTE]           settled elsewhere (e.g. you answered in its terminal)
   spawn <dir|project> <name> [--harness claude|codex] [--brief FILE | -m TEXT]
         [--session S] [--project P] [--args "..."] [--dry-run]
                                      start a helper session in tmux (you become its owner); the
@@ -389,6 +395,11 @@ async function main(argv: string[]): Promise<number> {
     case "spawn":
       return spawnCmd(rest, a);
 
+    case "asks":
+    case "ask":
+    case "todo":
+      return asksCmd(rest, a);
+
     case "graph":
       return graphCmd(rest, a);
 
@@ -445,6 +456,85 @@ async function bodyArg(a: Args): Promise<string> {
   const m = a.flags.message;
   if (m === "-" || (m === undefined && !process.stdin.isTTY && a.flags.stdin)) return await Bun.stdin.text();
   return typeof m === "string" ? m : "";
+}
+
+const ASK_STATE_MARK: Record<string, string> = { open: "open", answered: "answered", done: "done", dismissed: "dismissed", withdrawn: "withdrawn" };
+
+function askLine(x: Ask): string {
+  return [x.id.padEnd(9), `[${x.kind}]`.padEnd(12), (x.blocking ? "BLOCKING " : "") + x.title, ` — ${x.from_addr}, ${ago(x.created_at)} ago`, x.state !== "open" ? ` (${ASK_STATE_MARK[x.state] ?? x.state})` : ""].join(" ");
+}
+
+function askFull(x: Ask): string {
+  return [
+    `${x.id}  [${x.kind}]${x.blocking ? "  BLOCKING: the session waits on it" : ""}  ${x.state}`,
+    `from ${x.from_addr} (${x.project}), ${new Date(x.created_at).toLocaleString()}; thread ${x.thread_id ?? "-"}`,
+    "",
+    x.title,
+    x.detail ? "\n" + x.detail : "",
+    x.options.length ? "\nOptions:\n" + x.options.map((o, i) => `  ${i + 1}. ${o}`).join("\n") : "",
+    x.outcome ? `\n${x.state === "answered" ? "Answer" : "Note"} (${x.closed_by ?? "?"}): ${x.outcome}` : "",
+    x.state === "open" ? `\nabx asks answer ${x.id} -m "..."   |   abx raise ${x.from_addr}` : "",
+  ].filter((l) => l !== "").join("\n");
+}
+
+/** abx asks: the user's to-do list across sessions. The CLI acts as the human; sessions use abx_ask_user. */
+async function asksCmd(rest: string[], a: Args): Promise<number> {
+  const p = paths();
+  await client(p);
+  const json = !!a.flags.json;
+  const [sub = "ls", id, ...words] = rest;
+  const note = typeof a.flags.message === "string" ? a.flags.message : words.join(" ");
+  switch (sub) {
+    case "ls":
+    case "list": {
+      const r = await api<{ asks: Ask[] }>(p, `/asks${a.flags.all ? "?days=7" : ""}`);
+      // open first (blocking, then oldest), then the closed ones, newest first
+      const open = r.asks.filter((x) => x.state === "open").sort((x, y) => Number(y.blocking) - Number(x.blocking) || x.created_at - y.created_at);
+      const closed = r.asks.filter((x) => x.state !== "open");
+      out(json, [...open, ...closed], () => {
+        if (!r.asks.length) return a.flags.all ? "Nothing asked in the last 7 days." : "Nothing waits for you: no open asks.";
+        return [
+          open.length ? `${open.length} open ask(s):` : "No open asks.",
+          ...open.map(askLine),
+          ...(closed.length ? ["", "Closed (7 days):", ...closed.map(askLine)] : []),
+          ...(open.length ? ["", "abx asks show <id> · abx asks answer <id> -m TEXT · abx asks dismiss <id>"] : []),
+        ].join("\n");
+      });
+      return 0;
+    }
+    case "show": {
+      if (!id) throw new Error("usage: abx asks show <id>");
+      const r = await api<{ asks: Ask[] }>(p, "/asks?days=3650");
+      const x = r.asks.find((q) => q.id === id || q.id.endsWith(id.replace(/^a-/, "")));
+      if (!x) throw new Error(`no ask ${id}`);
+      out(json, x, () => askFull(x));
+      return 0;
+    }
+    case "answer": {
+      if (!id) throw new Error("usage: abx asks answer <id> -m TEXT");
+      let text = a.flags.message === "-" ? await Bun.stdin.text() : typeof a.flags.message === "string" ? a.flags.message : words.join(" ");
+      if (!text.trim()) throw new Error("usage: abx asks answer <id> -m TEXT (or the option's number)");
+      // a bare number picks that option
+      if (/^\d+$/.test(text.trim())) {
+        const r = await api<{ asks: Ask[] }>(p, "/asks");
+        const x = r.asks.find((q) => q.id === id || q.id.endsWith(id.replace(/^a-/, "")));
+        const opt = x?.options[Number(text.trim()) - 1];
+        if (opt) text = opt;
+      }
+      const r = await api<{ ask: Ask; note: string }>(p, "/asks/answer", { id, answer: text });
+      out(json, r, () => r.note);
+      return 0;
+    }
+    case "dismiss":
+    case "done": {
+      if (!id) throw new Error(`usage: abx asks ${sub} <id> [-m NOTE]`);
+      const r = await api<{ ask: Ask; note: string }>(p, "/asks/close", { actor: typeof a.flags.as === "string" ? a.flags.as : HUMAN, id, state: sub === "dismiss" ? "dismissed" : "done", note: note || null });
+      out(json, r, () => r.note);
+      return 0;
+    }
+    default:
+      throw new Error(`unknown asks command "${sub}" (ls, show, answer, dismiss, done)`);
+  }
 }
 
 async function daemonCmd(sub: string, a: Args): Promise<number> {

@@ -69,6 +69,10 @@ export function editRequest(e: any): { path: string; body: Record<string, unknow
       return { path: "/adopt", body: { actor: "human", target: String(e.addr) } };
     case "dnd":
       return { path: "/dnd", body: { actor: "human", target: String(e.addr), on: !!e.on } };
+    case "answer":
+      return { path: "/asks/answer", body: { id: String(e.id), answer: String(e.answer ?? "") } };
+    case "ask-close":
+      return { path: "/asks/close", body: { actor: "human", id: String(e.id), state: e.state === "done" ? "done" : "dismissed", note: e.note ? String(e.note) : null } };
     default:
       throw new Error(`unknown edit "${e?.kind}"`);
   }

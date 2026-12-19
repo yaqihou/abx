@@ -3,7 +3,7 @@
  * messages (merged by id), the selection and saved preferences. Views
  * subscribe and re-render from it; only the visible view does real work.
  */
-import type { AuditRow, Edit, Message, Past, Selection, Session, System, Traffic, View } from "./types.ts";
+import type { Ask, AuditRow, Edit, Message, Past, Selection, Session, System, Traffic, View } from "./types.ts";
 import { setProjectStyles } from "./util.ts";
 
 export const POLL_MS = 1500;
@@ -318,4 +318,21 @@ export function projectNames(v: View): string[] {
   for (const l of v.graph.links) { names.add(l.a); names.add(l.b); }
   for (const s of v.sessions) names.add(s.project);
   return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+// ---- asks: what sessions need from the user ----
+let asksFor: View | null = null;
+let asksBy = new Map<string, Ask[]>();
+/** Open asks, blocking ones first, then oldest first. */
+export function openAsks(): Ask[] {
+  return (state.view?.asks ?? []).filter((a) => a.state === "open").sort((a, b) => Number(b.blocking) - Number(a.blocking) || a.created_at - b.created_at);
+}
+/** A session's open asks (cached per snapshot: the graph asks for every card). */
+export function asksOf(addr: string): Ask[] {
+  if (asksFor !== state.view) {
+    asksFor = state.view;
+    asksBy = new Map();
+    for (const a of openAsks()) asksBy.set(a.from_addr, [...(asksBy.get(a.from_addr) ?? []), a]);
+  }
+  return asksBy.get(addr) ?? [];
 }

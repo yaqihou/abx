@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Harness, Identity, Message, MsgState, Session, Status } from "./types.ts";
+import type { Ask, AskState, Harness, Identity, Message, MsgState, Session, Status } from "./types.ts";
 import type { Flow, Member, Pattern } from "./team.ts";
 import type { ProjectOp } from "./graph.ts";
 
@@ -119,6 +119,28 @@ CREATE TABLE IF NOT EXISTS identities (
   ended_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS identities_addr ON identities(addr);
+-- what sessions need from their user (the user's to-do list)
+CREATE TABLE IF NOT EXISTS asks (
+  id TEXT PRIMARY KEY,
+  from_addr TEXT NOT NULL,
+  from_sid TEXT,
+  project TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  options TEXT NOT NULL DEFAULT '[]',
+  blocking INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'open',
+  thread_id TEXT,
+  message_id TEXT,
+  outcome TEXT,
+  closed_by TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS asks_state ON asks(state);
+CREATE INDEX IF NOT EXISTS asks_thread ON asks(thread_id);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
@@ -129,6 +151,14 @@ CREATE TABLE IF NOT EXISTS audit (
 `;
 
 type Row = Record<string, any>;
+
+function toAsk(r: Row): Ask {
+  let options: string[] = [];
+  try {
+    options = JSON.parse(r.options ?? "[]");
+  } catch {}
+  return { ...r, options, blocking: !!r.blocking } as Ask;
+}
 
 function toSession(r: Row): Session {
   return {
@@ -657,6 +687,68 @@ export class Store {
 
   decideProposal(id: string, state: "approved" | "rejected"): void {
     this.db.query(`UPDATE proposals SET state = ?, decided_at = ? WHERE id = ?`).run(state, Date.now(), id);
+  }
+
+  // ---------- asks (the user's to-do list) ----------
+
+  addAsk(a: Ask): void {
+    this.db
+      .query(
+        `INSERT INTO asks (id,from_addr,from_sid,project,kind,title,detail,options,blocking,state,thread_id,message_id,outcome,closed_by,created_at,updated_at,closed_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(a.id, a.from_addr, a.from_sid, a.project, a.kind, a.title, a.detail, JSON.stringify(a.options), a.blocking ? 1 : 0, a.state, a.thread_id, a.message_id, a.outcome, a.closed_by, a.created_at, a.updated_at, a.closed_at);
+  }
+
+  /** By id, or by a unique tail of it ("a-k3x9" or "k3x9"). */
+  getAsk(id: string): Ask | null {
+    let r = this.db.query(`SELECT * FROM asks WHERE id = ?`).get(id) as Row | null;
+    if (!r) {
+      const tail = id.replace(/^a-/, "");
+      if (tail.length >= 3) {
+        const rows = this.db.query(`SELECT * FROM asks WHERE id LIKE ? LIMIT 2`).all(`%${tail}`) as Row[];
+        if (rows.length === 1) r = rows[0]!;
+      }
+    }
+    return r ? toAsk(r) : null;
+  }
+
+  askByThread(thread: string): Ask | null {
+    const r = this.db.query(`SELECT * FROM asks WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1`).get(thread) as Row | null;
+    return r ? toAsk(r) : null;
+  }
+
+  /** Open asks, and those closed since a time (newest first). */
+  listAsks(opts: { closedSince?: number; from?: string; open?: boolean } = {}): Ask[] {
+    const where: string[] = [];
+    const args: any[] = [];
+    if (opts.open) where.push(`state = 'open'`);
+    else if (opts.closedSince != null) {
+      where.push(`(state = 'open' OR closed_at >= ?)`);
+      args.push(opts.closedSince);
+    }
+    if (opts.from) {
+      where.push(`from_addr = ?`);
+      args.push(opts.from);
+    }
+    const rows = this.db.query(`SELECT * FROM asks ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY created_at DESC LIMIT 1000`).all(...args) as Row[];
+    return rows.map(toAsk);
+  }
+
+  updateAsk(id: string, set: Partial<Pick<Ask, "title" | "detail" | "options" | "blocking" | "kind" | "from_addr">>): void {
+    const cur = this.getAsk(id);
+    if (!cur) return;
+    const n = { ...cur, ...set };
+    this.db
+      .query(`UPDATE asks SET title = ?, detail = ?, options = ?, blocking = ?, kind = ?, from_addr = ?, updated_at = ? WHERE id = ?`)
+      .run(n.title, n.detail, JSON.stringify(n.options), n.blocking ? 1 : 0, n.kind, n.from_addr, Date.now(), id);
+  }
+
+  closeAsk(id: string, state: Exclude<AskState, "open">, by: string, outcome: string | null): void {
+    const now = Date.now();
+    this.db
+      .query(`UPDATE asks SET state = ?, closed_by = ?, outcome = ?, closed_at = ?, updated_at = ? WHERE id = ? AND state = 'open'`)
+      .run(state, by, outcome, now, now, id);
   }
 
   // ---------- team (layer 2) ----------

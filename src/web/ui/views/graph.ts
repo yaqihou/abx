@@ -22,7 +22,7 @@
  */
 import { copy, goTab, hideMenu, messageRow, raise, projectMenu, relationMenu, runEdit, sessionMenu, showMenu, toast, who } from "../common.ts";
 import { depKey, layerProjects, orderInLayers, type Layering } from "../layers.ts";
-import { activity, DAY_MS, isSelected, loadTraffic, projectNames, readOnly, savePrefs, select, state } from "../store.ts";
+import { activity, asksOf, DAY_MS, isSelected, loadTraffic, projectNames, readOnly, savePrefs, select, state } from "../store.ts";
 import type { Message, Past, Session, View, ViewModule } from "../types.ts";
 import { ago, autoHue, autoShortName, cssVar, describeOp, esc, forgetHtml, hhmmss, homeTilde, hue, KIND_COLOR, projOf, reduceMotion, setHtml, shortName, STATUS_COLOR, syncKeyed, textW, cut } from "../util.ts";
 
@@ -509,7 +509,12 @@ function nodeSvg(n: GNode): string {
   const box = `x="${x0}" y="${y0}" width="${2 * n.hw}" height="${2 * n.hh}" rx="9"`;
   const working = s.status === "working", starting = s.status === "starting";
   const here = state.view?.looking === s.addr;
-  return `<g class="snode st-${esc(s.status)}${p ? " past" : ""}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${here ? " looking" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip)}</title>
+  // it needs the user: a ring that beckons and a speech bubble with the count (a click opens the To do tab)
+  const asks = p ? [] : asksOf(s.addr);
+  const blockingAsk = asks.some((a) => a.blocking);
+  const askTip = asks.length ? `\n\nneeds you (${asks.length}):\n${asks.slice(0, 4).map((a) => `• ${a.blocking ? "[blocking] " : ""}${a.title}`).join("\n")}${asks.length > 4 ? "\n…" : ""}\n(click the bubble: To do tab)` : "";
+  return `<g class="snode st-${esc(s.status)}${p ? " past" : ""}${s.owner ? " helper" : ""}${s.dnd ? " dnd" : ""}${here ? " looking" : ""}${asks.length ? " asking" : ""}${blockingAsk ? " asking-blk" : ""}${sel}" data-nid="${esc(n.id)}" data-addr="${esc(s.addr)}" style="--c:${col}"><title>${esc(tip + askTip)}</title>
+    ${asks.length ? `<rect class="askring" pathLength="100" x="${x0 - 3}" y="${y0 - 3}" width="${2 * n.hw + 6}" height="${2 * n.hh + 6}" rx="11"/>` : ""}
     ${working || s.status === "blocked" ? `<rect class="aura" ${box}/>` : ""}
     <rect class="frame" ${box}/><rect class="sheen" ${box}/>
     ${working ? `<rect class="glint tail" pathLength="100" ${box}/><rect class="glint" pathLength="100" ${box}/>` : ""}
@@ -520,7 +525,8 @@ function nodeSvg(n: GNode): string {
     <text class="t1" x="${tx}" y="${y1}">${esc(n.l1)}</text>
     ${n.l2 ? `<text class="t2" x="${tx}" y="13">${esc(n.l2)}</text>` : ""}
     ${s.unread ? `<g class="unread" transform="translate(${n.hw - 12},${y0 + 10})"><rect x="-8" y="-7" width="16" height="14" rx="7"/><text text-anchor="middle" dy="3.5">${s.unread}</text></g>` : ""}
-    ${here ? `<g class="here" transform="translate(${x0 + 22},${y0})"><rect x="-14" y="-7" width="28" height="13" rx="6.5"/><text text-anchor="middle" dy="3.3">you</text></g>` : ""}</g>`;
+    ${here ? `<g class="here" transform="translate(${x0 + 22},${y0})"><rect x="-14" y="-7" width="28" height="13" rx="6.5"/><text text-anchor="middle" dy="3.3">you</text></g>` : ""}
+    ${asks.length ? `<g class="askbub" data-askgo="${esc(s.addr)}" transform="translate(${n.hw - (s.unread ? 30 : 8)},${y0 - 6})"><g class="bob"><path d="M-10,-8.5h20a3.5,3.5 0 0 1 3.5,3.5v8a3.5,3.5 0 0 1-3.5,3.5h-12l-4,4.5v-4.5h-4a3.5,3.5 0 0 1-3.5-3.5v-8a3.5,3.5 0 0 1 3.5-3.5z"/><text text-anchor="middle" dy="3.4">?${asks.length > 1 ? asks.length : ""}</text></g></g>` : ""}</g>`;
 }
 
 function buildDom() {
@@ -1130,7 +1136,7 @@ function bindPointer() {
     // in layers a project is one block: dragging a card moves its project
     const mover = layered && node?.kind === "session" ? nodes.get("p:" + node.s!.project) ?? node : node;
     const at = toWorld(ev);
-    drag = { sx: ev.clientX, sy: ev.clientY, moved: false, node: mover, el, vx: view.x, vy: view.y, link: handle ? node : null, fold: t.closest<SVGGElement>("[data-fold]")?.dataset.fold ?? null,
+    drag = { sx: ev.clientX, sy: ev.clientY, moved: false, node: mover, el, vx: view.x, vy: view.y, link: handle ? node : null, fold: t.closest<SVGGElement>("[data-fold]")?.dataset.fold ?? null, askgo: t.closest<SVGGElement>("[data-askgo]")?.dataset.askgo ?? null,
       edge: edgeEl ? edges[Number(edgeEl.dataset.edge)] : null, start: mover ? { x: mover.x, y: mover.y, pinned: mover.pinned } : null, off: mover ? { x: mover.x - at.x, y: mover.y - at.y } : null };
     svgEl.setPointerCapture(ev.pointerId);
   });
@@ -1206,6 +1212,10 @@ function bindPointer() {
     }
     if (!d.moved) {
       if (d.fold) return toggleCollapse(d.fold);
+      if (d.askgo) {
+        select({ kind: "session", addr: d.askgo });
+        return goTab("todo");
+      }
       const el = d.el as SVGGElement | null;
       const now = performance.now();
       if (el && lastTap.id === el.dataset.nid && now - lastTap.at < 400) {
@@ -1520,7 +1530,7 @@ function renderSelection(v: View) {
       const kv = (k: string, val: string) => val ? `<dt>${k}</dt><dd>${val}</dd>` : "";
       html = `<h3 style="color:${STATUS_COLOR[s.status]}">Session · ${esc(s.status)}</h3><div class="row"><b>${esc(s.title || s.name)}</b><button data-close class="ghost" title="Clear the selection (Esc)" aria-label="Clear the selection">✕</button></div>
         <dl class="kv">${kv("address", `<span class="mono">${esc(s.addr)}</span>`)}${kv("harness", esc(s.harness))}${kv("pane", s.pane ? `<span class="mono">${esc(s.pane)}</span>` : "not in tmux")}${kv("do not disturb", s.dnd ? esc(s.dnd_note || "on") : "")}${kv("role", esc(s.role))}${kv("focus", esc(s.focus))}${kv("helper of", s.owner ? `<span class="mono">${esc(s.owner)}</span>` : "")}${kv("24 h", a ? `${a.sent} sent · ${a.recv} received · last ${ago(a.last)}` : "no messages")}${kv("unread", s.unread ? String(s.unread) : "")}</dl>
-        <div class="actions">${!readOnly() && s.pane ? `<button data-raise="${esc(s.addr)}">raise terminal</button>` : ""}<button data-goto="messages">conversations</button><button data-goto="timeline">timeline</button></div>`;
+        <div class="actions">${!readOnly() && s.pane ? `<button data-raise="${esc(s.addr)}">raise terminal</button>` : ""}<button data-goto="messages">conversations</button><button data-goto="timeline">timeline</button>${asksOf(s.addr).length ? `<button data-goto="todo" class="askbtn">${asksOf(s.addr).length} to do</button>` : ""}</div>`;
     }
   }
   const box = root.querySelector(".gsel")!;

@@ -77,6 +77,27 @@ export interface Graph {
 }
 export interface ProjectOp { op: string; project?: string; upstream?: string; a?: string; b?: string; path?: string; label?: string | null; hue?: number | null; on?: boolean; to?: string; into?: string }
 export interface Proposal { id: string; from_addr: string; change: ProjectOp; reason: string | null; created_at: number }
+export type AskKind = "decision" | "input" | "direction" | "clarify" | "review" | "action";
+/** Something a session needs from the user (To do tab). */
+export interface Ask {
+  id: string;
+  from_addr: string;
+  from_sid: string | null;
+  project: string;
+  kind: AskKind;
+  title: string;
+  detail: string;
+  options: string[];
+  blocking: boolean;
+  state: "open" | "answered" | "done" | "dismissed" | "withdrawn";
+  thread_id: string | null;
+  message_id: string | null;
+  outcome: string | null;
+  closed_by: string | null;
+  created_at: number;
+  updated_at: number;
+  closed_at: number | null;
+}
 export interface Change { ts: number; event: string; actor: string | null; detail: any }
 export interface Traffic { from: string; to: string; from_sid?: string | null; to_sid?: string | null; requests: number; replies: number; notices: number; last: number }
 
@@ -91,6 +112,8 @@ export interface View {
   waits: { from: string; to: string; thread: string }[];
   changes: Change[];
   proposals: Proposal[];
+  /** What sessions need from the user: open, and closed in 24 h (older daemons: absent). */
+  asks?: Ask[];
   /** The session whose pane the user's terminal shows right now; null if none (older daemons: absent). */
   looking?: string | null;
 }
@@ -142,7 +165,9 @@ export type Edit =
   | { kind: "forget"; addr: string }
   | { kind: "end"; addr: string; force?: boolean }
   | { kind: "dnd"; addr: string; on: boolean }
-  | { kind: "adopt"; addr: string };
+  | { kind: "adopt"; addr: string }
+  | { kind: "answer"; id: string; answer: string }
+  | { kind: "ask-close"; id: string; state: "dismissed" | "done"; note?: string };
 
 /** One tab of the page. */
 export interface ViewModule {

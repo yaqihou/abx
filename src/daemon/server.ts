@@ -339,6 +339,23 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
             return json({ ok: true, changed: r.changed });
           }
 
+          case "GET /asks": {
+            // open asks, plus those closed in the last ?days (default 0: open only); ?from=ADDR: one session's
+            const days = Number(url.searchParams.get("days") ?? 0) || 0;
+            const from = url.searchParams.get("from") ?? undefined;
+            const asks = days > 0 ? broker.asks(Date.now() - days * 86400e3) : broker.asks(undefined, { open: true });
+            return json({ asks: from ? asks.filter((a) => a.from_addr === from) : asks });
+          }
+
+          case "POST /asks/open":
+            return json(broker.openAsk(String(body.from ?? ""), body as any));
+
+          case "POST /asks/close":
+            return json(broker.closeAsk(String(body.actor ?? HUMAN), String(body.id ?? ""), body.state ?? null, body.note ?? null));
+
+          case "POST /asks/answer":
+            return json(broker.answerAsk(String(body.id ?? ""), String(body.answer ?? "")));
+
           case "POST /shutdown":
             setTimeout(() => void stop().then(() => process.exit(0)), 50);
             return json({ ok: true });

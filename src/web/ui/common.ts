@@ -1,5 +1,5 @@
 /** Pieces every tab shares: chips, the context menu, the toast, actions on sessions and projects. */
-import { post, readOnly, readOnlyWhy, select, sessionOf, state, tick } from "./store.ts";
+import { asksOf, post, readOnly, readOnlyWhy, select, sessionOf, state, tick } from "./store.ts";
 import type { Edit, Message, Session } from "./types.ts";
 import { esc, hue, nameOf, projOf, shortName, STATUS_COLOR } from "./util.ts";
 
@@ -120,6 +120,7 @@ export function sessionMenu(ev: MouseEvent, s: Session, extra: MenuEntry[] = [])
     { label: "Show in graph", run: () => { select({ kind: "session", addr: s.addr }); goTab("graph"); } },
     { label: "Show its conversations", run: () => { select({ kind: "session", addr: s.addr }); goTab("messages"); } },
     { label: "Show on the timeline", run: () => { select({ kind: "session", addr: s.addr }); goTab("timeline"); } },
+    ...(asksOf(s.addr).length ? [{ label: `Show what it needs from you (${asksOf(s.addr).length})`, run: () => { select({ kind: "session", addr: s.addr }); goTab("todo"); } }] : []),
     ...extra,
     "-",
     { label: "Copy address", run: () => copy(s.addr) },
