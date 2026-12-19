@@ -9,7 +9,7 @@ ABX connects agent sessions by name. You have these MCP tools: `abx_peers`, `abx
 
 Between Claude Code sessions, Claude Code's own `SendMessage` also works: ABX checks it against the project graph before it runs and records it, so it shows in the log and the graph. If ABX refuses it, the reason says what to do (usually: record the project relation, then send again). Use `abx_send` for sessions of other harnesses (Codex, ...), for a thread you want to `abx_wait` on, or when the user's setup routes everything through ABX (`native_messages: redirect`).
 
-Sessions belong to **projects** (taken from the repository they run in). You can message every session of your own project, sessions of projects directly upstream or downstream of yours, and the human. Inside a project, a **team** records each session's role, its current focus, and where results go (flows). The team guides; it never blocks a message.
+Sessions belong to **projects** (taken from the repository they run in). You can message every session of your own project, sessions of projects directly upstream or downstream of yours, and the human. That is what ABX permits; it is not who to ask. For work that needs another project, start a one-off helper session in that project by default (see below); write to one of its existing sessions only when the user asked you to reuse it or named it, or when it wrote to you first (answer in its thread). Inside a project, a **team** records each session's role, its current focus, and where results go (flows). The team guides; it never blocks a message.
 
 ## Getting your bearings
 
@@ -21,6 +21,8 @@ Sessions belong to **projects** (taken from the repository they run in). You can
 - When a flow says your results go to someone (e.g. `reports to rev`), send your result there when you finish.
 
 ## Asking a peer
+
+**Default: a new helper, not an existing session** (your user's own instructions, e.g. their `CLAUDE.md`, take precedence over this default). When the work needs another project, start a one-off helper session in that project for this exchange (`abx spawn`, see "Starting and ending a peer session"), send it the request, and close it with `abx end` when you are satisfied. Reuse that helper for follow-ups on the same topic; start a new one for a new topic. Do not send requests to the sessions already running there, even idle ones: an idle session is often waiting for its user's review. Exceptions: the user explicitly asked you to reuse an existing session or named the session to talk to, or that session wrote to you first. Inside your own project, follow the team's roles and flows if set.
 
 1. Call `abx_peers` to see who exists, their status (idle/working/blocked) and whether you may message them. Address a session as `name`, `project/name`, or by role: `@reviewer`.
 2. Call `abx_send(to, subject, body, refs)`. Keep the body short: point to files, contracts or commits in `refs` instead of pasting them. It returns immediately.
