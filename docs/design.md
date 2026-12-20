@@ -153,12 +153,12 @@ The same binary or package serves people and agents. Every command supports `--j
 **`.abx-project`** is a small YAML file a project keeps in its own folder, so a new project needs no trip to the central configuration. It governs its folder and everything below it. Every field is optional:
 
 ```yaml
-name: focus                 # the project's name (identity in addresses and the graph)
-label: FOCUS                # display name in monitors (max 40)
+name: shop                  # the project's name (identity in addresses and the graph)
+label: Shop                 # display name in monitors (max 40)
 hue: 210                    # display colour, 0-359
 desk: false                 # a desk (§9.1)
 spawn:
-  tmux_session: FOCUS       # tmux session for helper windows (abx spawn, §12.1)
+  tmux_session: SHOP        # tmux session for helper windows (abx spawn, §12.1)
   harness: claude           # claude or codex
   args: "--model sonnet"    # extra harness arguments
 ```
