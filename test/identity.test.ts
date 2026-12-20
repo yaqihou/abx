@@ -152,13 +152,13 @@ describe("project aliases", () => {
   });
 
   test("history under a former name is the project's", () => {
-    const b = mk("projects:\n  app:\n    formerly: [Lib-Local]\n  app:\n    upstream: [app]\n");
+    const b = mk("projects:\n  lib:\n    formerly: [Lib-Local]\n  app:\n    upstream: [lib]\n");
     const old = b.register({ name: "CC", project: "Lib-Local", harness: "claude-code", pid: 700 });
-    expect(old.project).toBe("app");
+    expect(old.project).toBe("lib");
     // a message stored under the old name (from before the rename)
-    b.store.db.query(`UPDATE sessions SET addr = 'Lib-Local/CC', project = 'Lib-Local' WHERE addr = 'app/CC'`).run();
+    b.store.db.query(`UPDATE sessions SET addr = 'Lib-Local/CC', project = 'Lib-Local' WHERE addr = 'lib/CC'`).run();
     b.store.insertMessage({ id: "m-1", thread_id: "m-1", reply_to: null, from_addr: "Lib-Local/CC", to_addr: "human", kind: "notify", blocking: false, subject: "x", body: "", refs: [], hop: 1, state: "queued", created_at: Date.now(), notified_at: null, read_at: null, acked_at: null, answered_at: null, expires_at: null, delivered_via: null });
-    expect(b.view().traffic.map((t) => t.from)).toContain("app/CC");
+    expect(b.view().traffic.map((t) => t.from)).toContain("lib/CC");
   });
 
   test("renames from the audit log become former names on start", () => {

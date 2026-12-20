@@ -283,24 +283,24 @@ describe("native Claude Code messages", () => {
 
 describe("Claude Code's own session names", () => {
   test("come from its session record, stay known after a rename, and reach the session", () => {
-    reg("CC", "central");
-    const helper = b.register({ name: "CC-2", project: "central", harness: "claude-code", pid: 501062 });
-    claudeRecord(501062, "central-59"); // derived name, before Claude Code titles the session
-    b.setPaneMeta(helper.addr, "⠂ Claude Code", "central/CC");
-    expect(b.view().sessions.find((s) => s.addr === "central/CC-2")!.title).toBe("central-59");
-    expect(b.resolveTarget("central/central-59", "central/CC")).toBe("central/CC-2");
-    expect(b.resolveTarget("central-59", null)).toBe("central/CC-2");
-    expect(b.resolveNative("central-59 [7a1b2c]", "central/CC")).toBe("central/CC-2");
+    reg("CC", "ops");
+    const helper = b.register({ name: "CC-2", project: "ops", harness: "claude-code", pid: 501062 });
+    claudeRecord(501062, "ops-59"); // derived name, before Claude Code titles the session
+    b.setPaneMeta(helper.addr, "⠂ Claude Code", "ops/CC");
+    expect(b.view().sessions.find((s) => s.addr === "ops/CC-2")!.title).toBe("ops-59");
+    expect(b.resolveTarget("ops/ops-59", "ops/CC")).toBe("ops/CC-2");
+    expect(b.resolveTarget("ops-59", null)).toBe("ops/CC-2");
+    expect(b.resolveNative("ops-59 [7a1b2c]", "ops/CC")).toBe("ops/CC-2");
 
     claudeRecord(501062, "Fix watcher tests"); // Claude Code renamed it
-    b.setPaneMeta(helper.addr, "✳ Fix watcher tests", "central/CC");
-    expect(b.view().sessions.find((s) => s.addr === "central/CC-2")!.title).toBe("Fix watcher tests");
-    expect(b.resolveTarget("central/Fix watcher tests", "central/CC")).toBe("central/CC-2");
-    expect(b.store.nativeNames("central/CC-2")).toEqual(["central-59", "Fix watcher tests"]);
+    b.setPaneMeta(helper.addr, "✳ Fix watcher tests", "ops/CC");
+    expect(b.view().sessions.find((s) => s.addr === "ops/CC-2")!.title).toBe("Fix watcher tests");
+    expect(b.resolveTarget("ops/Fix watcher tests", "ops/CC")).toBe("ops/CC-2");
+    expect(b.store.nativeNames("ops/CC-2")).toEqual(["ops-59", "Fix watcher tests"]);
     // the earlier name still ends it
-    expect(b.endSession("central/CC", "central/central-59").ended).toBe("central/CC-2");
-    expect(code(() => b.resolveTarget("central/nobody-1", "central/CC"))).toBe("ok"); // unknown stays as typed
-    expect(code(() => b.endSession("central/CC", "central/nobody-1"))).toBe("unknown_recipient");
+    expect(b.endSession("ops/CC", "ops/ops-59").ended).toBe("ops/CC-2");
+    expect(code(() => b.resolveTarget("ops/nobody-1", "ops/CC"))).toBe("ok"); // unknown stays as typed
+    expect(code(() => b.endSession("ops/CC", "ops/nobody-1"))).toBe("unknown_recipient");
   });
 });
 
@@ -375,19 +375,19 @@ describe("helper sessions", () => {
 
   test("a helper adopts itself at its user's word; its owner may hand it to another session", () => {
     reg("CC", "desk");
-    reg("desk", "desk");
+    reg("lead", "desk");
     reg("faces", "desk");
     b.setPaneMeta("desk/faces", null, "desk/CC");
     // the owner hands it to another session, which may then end it; the old owner may not
-    expect(b.adoptSession("desk/CC", "desk/faces", "desk/desk")).toMatchObject({ owner: "desk/desk", previous: "desk/CC", changed: true });
-    expect(b.store.unread("desk/desk").map((m) => m.subject)).toContain("You now own helper desk/faces");
+    expect(b.adoptSession("desk/CC", "desk/faces", "desk/lead")).toMatchObject({ owner: "desk/lead", previous: "desk/CC", changed: true });
+    expect(b.store.unread("desk/lead").map((m) => m.subject)).toContain("You now own helper desk/faces");
     expect(b.store.unread("desk/CC").length).toBe(0); // it asked: no notice
     expect(code(() => b.endSession("desk/CC", "desk/faces"))).toBe("forbidden");
     expect(code(() => b.adoptSession("desk/CC", "desk/faces"))).toBe("forbidden");
     // the helper itself, no target named
     expect(b.adoptSession("desk/faces", null).owner).toBeNull();
     expect(b.context("desk/faces").me.owner).toBeNull();
-    expect(code(() => b.endSession("desk/desk", "desk/faces"))).toBe("forbidden");
+    expect(code(() => b.endSession("desk/lead", "desk/faces"))).toBe("forbidden");
     expect(code(() => b.adoptSession("human", null))).toBe("bad_target");
   });
 });

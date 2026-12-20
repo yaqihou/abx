@@ -91,7 +91,7 @@ describe("session titles", () => {
     expect(sessionTitle("✳ People page model mapping")).toBe("People page model mapping");
     expect(sessionTitle("⠂ desk-helper")).toBe("desk-helper");
     expect(sessionTitle("✳ Claude Code")).toBeNull();
-    expect(sessionTitle("yaqi@host:~/src")).toBeNull();
+    expect(sessionTitle("user@host:~/src")).toBeNull();
     expect(sessionTitle("")).toBeNull();
     expect(nativeName("desk-helper [91f9a3]")).toBe("desk-helper");
     expect(nativeName("desk-helper")).toBe("desk-helper");
