@@ -9,6 +9,8 @@ ABX lets coding-agent sessions message each other. It works within one harness (
 
 ABX does not start sessions or plan work; that is left to your skills and instructions. ABX is the transport plus the rules.
 
+Why it exists and how it is used day to day: [Flip the tmux](https://yaqihou.com/posts/2026-12-16-flip-the-tmux.html).
+
 ```
  Claude Code (pane %3) ── abx shim ─┐                      ┌─ abx shim ── Codex (pane %7)
                                     ├── abxd (one daemon) ─┤
@@ -41,7 +43,16 @@ abx install codex            # MCP server + notify program (your old notify stil
 abx doctor                   # check the setup
 ```
 
-**Tab completion** (zsh, bash): commands, flags, projects and session addresses. Install it through Central Command, from this folder: `my-apps-cc completions add abx --zsh completions/_abx --bash completions/abx.bash`, then `exec zsh`.
+**Tab completion** (zsh, bash): commands, flags, projects and session addresses. The scripts only ask `abx` for candidates, so they do not go stale.
+
+```bash
+# zsh: a folder on $fpath, before compinit runs in ~/.zshrc
+mkdir -p ~/.zsh/completions && ln -sf "$PWD/completions/_abx" ~/.zsh/completions/_abx
+#   in ~/.zshrc: fpath=(~/.zsh/completions $fpath)   (then: exec zsh)
+
+# bash
+echo "source $PWD/completions/abx.bash" >> ~/.bashrc
+```
 
 Each install is idempotent, backs up every file it edits (`*.abx-backup`), and supports `--dry-run`. `abx uninstall claude|codex` reverts it. You can also skip the build and run from the source tree with `bun src/cli.ts …`; `abx install` records whichever command you used.
 
@@ -182,6 +193,8 @@ Right-click any session for **Raise its terminal** (also `abx raise <addr>`): it
 
 It binds to loopback only, answers only to `localhost`/`127.0.0.1` host names, and edits need a per-run token.
 
+**Running under a supervisor** (optional). If you run local web apps under a process supervisor, `abx web --no-daemon` fits one: it takes the port from `$PORT`, extra host names from `CC_HOSTS` (other devices get a read-only view unless `--remote-edit`), logs JSON Lines with `CC_LOG_FORMAT=json`, and stops cleanly on SIGTERM. Let the first agent session start the daemon, not the supervisor; to watch it, run `abx daemon status --supervisor`, which prints one JSON status document and always exits 0. Details in [docs/design.md](docs/design.md) (9.5).
+
 In the terminal:
 
 ```bash
@@ -240,3 +253,7 @@ bun run typecheck
 - The design is in [docs/design.md](docs/design.md).
 - The live, cross-harness test procedure is in [docs/testing.md](docs/testing.md).
 - Screen detection rules are adapted from [herdr](https://github.com/herdrdev/herdr) (Apache-2.0); see [NOTICE](NOTICE).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The screen-detection rules in `src/detect/` are adapted from [herdr](https://github.com/herdrdev/herdr) (Apache-2.0); see [NOTICE](NOTICE).

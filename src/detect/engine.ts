@@ -7,6 +7,9 @@
  * the terminal title, and the highest-priority matching rule decides the
  * state. This is a small re-implementation for tmux panes, not a port of
  * herdr's engine.
+ *
+ * Modified from herdr (Apache-2.0) by Yaqi Hou, 2026: the rule model is
+ * herdr's; this engine is new code. See NOTICE.
  */
 
 export type DetectedState = "working" | "idle" | "blocked" | "unknown";

@@ -3,6 +3,9 @@
  * (src/detect/manifests/{claude,codex,antigravity}.toml,
  * https://github.com/herdrdev/herdr, Apache-2.0), simplified and
  * rewritten as JavaScript regexes.
+ *
+ * Modified from herdr (Apache-2.0) by Yaqi Hou, 2026: rewritten from herdr's
+ * TOML manifests. See NOTICE.
  */
 import type { Harness } from "../types.ts";
 import type { Detection, Rule, Screen } from "./engine.ts";
