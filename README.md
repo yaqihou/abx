@@ -9,7 +9,7 @@ ABX lets coding-agent sessions message each other. It works within one harness (
 
 ABX does not start sessions or plan work; that is left to your skills and instructions. ABX is the transport plus the rules.
 
-Why it exists and how it is used day to day: [Flip the tmux](https://yaqihou.com/posts/2026-12-16-flip-the-tmux.html).
+Why it exists and how it is used day to day: [Flip the tmux](https://yaqihou.com/posts/2026-12-20-flip-the-tmux.html).
 
 ```
  Claude Code (pane %3) ── abx shim ─┐                      ┌─ abx shim ── Codex (pane %7)
