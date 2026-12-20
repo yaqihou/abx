@@ -2,3 +2,9 @@ node_modules/
 dist/
 *.abx-backup
 .DS_Store
+
+# private notes: kept in the working folder, not in the repository
+docs-dev/
+reference/
+scratchpad.md
+.claude/settings.local.json
