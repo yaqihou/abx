@@ -423,6 +423,14 @@ export class Store {
     return r ? toSession(r) : null;
   }
 
+  /** The live session that runs this harness conversation (Claude Code session id, Codex thread id). */
+  sessionByHarnessId(hsid: string): Session | null {
+    const r = this.db
+      .query(`SELECT * FROM sessions WHERE harness_session_id = ? AND status != 'gone' ORDER BY last_seen DESC LIMIT 1`)
+      .get(hsid) as Row | null;
+    return r ? toSession(r) : null;
+  }
+
   sessionsByName(name: string): Session[] {
     return (this.db.query(`SELECT * FROM sessions WHERE name = ?`).all(name) as Row[]).map(toSession);
   }

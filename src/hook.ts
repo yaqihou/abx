@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import { api, health } from "./client.ts";
 import { paths } from "./paths.ts";
 import { currentPane } from "./tmux.ts";
-import { ancestors, harnessFromArgv } from "./proc.ts";
+import { ancestors, codexClients, harnessFromArgv, isSharedHost, pickCodexClient } from "./proc.ts";
 import { frameInbox } from "./format.ts";
 import type { Ask, Message, Session } from "./types.ts";
 
@@ -47,6 +47,19 @@ function caller(): { pane?: string; tmux?: string | null; pid?: number } {
 export function callerIdent(): { pane?: string; tmux?: string | null; pid?: number } {
   const who = caller();
   return who.pane ? { pane: who.pane, tmux: who.tmux } : who.pid ? { pid: who.pid } : {};
+}
+
+/**
+ * Who a Codex notify is about. Under Codex's shared app-server the notify program inherits the
+ * environment of whichever terminal started the server, so its pane is not the thread's: look the
+ * thread up by its id, else by the one Codex window in the thread's folder.
+ */
+function codexNotifyIdent(ident: Record<string, unknown>, cwd: unknown): Record<string, unknown> {
+  const host = ancestors(8).find((p) => harnessFromArgv(p.argv));
+  if (!host || !isSharedHost(host)) return ident;
+  const win = typeof cwd === "string" ? pickCodexClient(codexClients(), cwd, null, true) : null;
+  const ref = win ? currentPane(win.env) : null;
+  return { by_hsid: true, ...(ref ? { pane: ref.pane, tmux: ref.socket } : {}) };
 }
 
 async function withTimeout<T>(p: Promise<T>, ms = 2500): Promise<T | null> {
@@ -152,7 +165,8 @@ export async function runHook(event: string, argv: string[]): Promise<number> {
           payload = JSON.parse(raw);
         } catch {}
         if (payload.type === "agent-turn-complete") {
-          await withTimeout(api(p, "/status", { ...ident, status: "idle", source: "hook:codex-notify", hsid: payload["thread-id"] ?? null }));
+          const hsid = payload["thread-id"] ?? null;
+          await withTimeout(api(p, "/status", { ...codexNotifyIdent(ident, payload.cwd), status: "idle", source: "hook:codex-notify", hsid }));
         }
         return 0;
       }

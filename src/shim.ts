@@ -18,7 +18,7 @@ import { renderContext, renderGraphText } from "./graph-render.ts";
 import { cleanName, describeOp } from "./graph.ts";
 import type { Ask, Harness, Message, Session } from "./types.ts";
 import { VERSION } from "./version.ts";
-import { channelFlagPresent, detectHarness, INHERITED_KEYS, procEnv } from "./proc.ts";
+import { channelFlagPresent, codexClients, detectHarness, INHERITED_KEYS, isSharedHost, pickCodexClient, procEnv, startTicks } from "./proc.ts";
 
 export { ancestors, harnessFromArgv, detectHarness, channelFlagPresent } from "./proc.ts";
 
@@ -40,15 +40,22 @@ export interface Identity {
 }
 
 export function resolveIdentity(baseEnv = process.env): Identity {
-  const { harness, agent } = detectHarness(baseEnv);
+  const detected = detectHarness(baseEnv);
+  const { harness } = detected;
+  let agent: { pid: number; argv: string[] } | null = detected.agent;
+  let agentEnv: Record<string, string> = agent ? procEnv(agent.pid) : {};
+  if (detected.agent && isSharedHost(detected.agent)) {
+    // Codex's shared app-server: its environment belongs to whichever terminal started it first.
+    // The session is the Codex window in our folder that started just before us.
+    const win = pickCodexClient(codexClients(), process.cwd(), (startTicks(process.pid) ?? Infinity) + 2 * 100);
+    agent = win ? { pid: win.pid, argv: [] } : null;
+    agentEnv = win?.env ?? {};
+  }
   // some harnesses (Codex) start MCP servers with a scrubbed environment:
   // take tmux/ABX settings from the agent process itself
   const env: Record<string, string | undefined> = { ...baseEnv };
-  if (agent) {
-    const penv = procEnv(agent.pid);
-    // a key set to "" on purpose stays unset
-    for (const k of INHERITED_KEYS) if (env[k] === undefined && penv[k]) env[k] = penv[k];
-  }
+  // a key set to "" on purpose stays unset
+  for (const k of INHERITED_KEYS) if (env[k] === undefined && agentEnv[k]) env[k] = agentEnv[k];
   const ref = currentPane(env);
   const serverName = env.ABX_SERVER_NAME || "abx";
   let push = false;
@@ -71,7 +78,8 @@ export function resolveIdentity(baseEnv = process.env): Identity {
     harness,
     pane: ref?.pane ?? null,
     tmux: ref?.socket ?? null,
-    pid: agent?.pid ?? process.ppid,
+    // under a shared host with no window found, the shim itself stands for the thread (the host is shared)
+    pid: agent?.pid ?? (detected.agent && isSharedHost(detected.agent) ? process.pid : process.ppid),
     cwd: process.cwd(),
     push,
     temporary,

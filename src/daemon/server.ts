@@ -403,6 +403,11 @@ export function startServer(p: Paths, opts: { tmux?: boolean; quiet?: boolean } 
 
 function resolveCaller(broker: Broker, body: Json) {
   if (body.addr) return broker.store.getSession(String(body.addr));
+  // a hook that cannot see its own terminal (Codex's shared app-server) names its conversation instead
+  if (body.by_hsid && body.hsid) {
+    const s = broker.store.sessionByHarnessId(String(body.hsid));
+    if (s) return s;
+  }
   if (body.pane) {
     const s = broker.sessionForPane(String(body.pane), body.tmux ?? null);
     if (s) return s;
