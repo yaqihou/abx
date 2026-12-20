@@ -2,7 +2,7 @@
 # zsh completion for abx (Agent Bridge Exchange).
 # The candidates come from the command itself (`abx __complete -- <words>`),
 # so this file does not go stale when commands change or sessions come and go.
-# Registered with: my-apps-cc completions add abx --zsh completions/_abx --bash completions/abx.bash
+# Install: put this file in a folder on $fpath as _abx (see README.md).
 
 local -a cands
 local line want ret=1

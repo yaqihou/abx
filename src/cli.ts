@@ -16,7 +16,7 @@ import "./build.ts"; // read this process's build when it starts, before the fil
 
 const BOOL_FLAGS = new Set([
   "json", "all", "both", "blocking", "follow", "peek", "dry-run", "matrix", "dot", "mermaid", "help", "h",
-  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "central-command", "shims", "off", "stdin", "past",
+  "no-color", "push", "native", "yes", "once", "hooks", "both", "force", "read-only", "no-pointer", "no-label", "no-hue", "remote-edit", "no-daemon", "supervisor", "central-command", "shims", "off", "stdin", "past",
 ]);
 
 interface Args {
@@ -313,7 +313,7 @@ async function main(argv: string[]): Promise<number> {
     case "web": {
       const p = paths();
       const { parseHosts, startWeb, webLog } = await import("./web/server.ts");
-      // --port, then $PORT (set by a supervisor such as Central Command), then ABX_WEB_PORT
+      // --port, then $PORT (set by a process supervisor), then ABX_WEB_PORT
       const port = Number(a.flags.port ?? process.env.PORT ?? process.env.ABX_WEB_PORT ?? 7878);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid port "${a.flags.port ?? process.env.PORT}"`);
       const readOnly = !!a.flags["read-only"];
@@ -567,9 +567,10 @@ async function daemonCmd(sub: string, a: Args): Promise<number> {
     }
     case "status": {
       const h = await health(p);
-      if (a.flags["central-command"]) {
-        // the status contract of Central Command (my-apps-cc help services): one JSON document, exit 0
-        console.log(JSON.stringify(await centralStatus(p, h)));
+      if (a.flags.supervisor || a.flags["central-command"]) {
+        // for a process supervisor that watches the daemon: one JSON document, always exit 0
+        // (--central-command is the older name of --supervisor)
+        console.log(JSON.stringify(await supervisorStatus(p, h)));
         return 0;
       }
       let sys: any = null;
@@ -608,8 +609,8 @@ function buildLine(h: any): string {
   return `${built}; BEHIND the build on disk${h.disk_built ? ` (${stamp(h.disk_built)})` : ""}: ${h.restart_note || "run abx daemon restart"}`;
 }
 
-/** The daemon as Central Command shows it. Only looks: one or two requests on the daemon's own socket. */
-async function centralStatus(p: Paths, h: any | null) {
+/** The daemon as a supervisor shows it. Only looks: one or two requests on the daemon's own socket. */
+async function supervisorStatus(p: Paths, h: any | null) {
   const svc: Record<string, unknown> = { id: "daemon", name: "ABX daemon", description: "Broker for messages between coding-agent sessions" };
   if (!h) {
     // not a failure: the first session that starts brings it up

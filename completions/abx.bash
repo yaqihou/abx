@@ -1,6 +1,6 @@
 # bash completion for abx (Agent Bridge Exchange).
 # The candidates come from the command itself (`abx __complete -- <words>`).
-# Registered with: my-apps-cc completions add abx --zsh completions/_abx --bash completions/abx.bash
+# Install: source this file from ~/.bashrc (see README.md).
 
 _abx() {
   local cur=${COMP_WORDS[COMP_CWORD]} line want=

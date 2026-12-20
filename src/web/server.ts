@@ -11,7 +11,7 @@
  * CORS) and sends back in a custom header (which a cross-site request cannot
  * send without a CORS preflight that this server never approves).
  *
- * Under a supervisor (Central Command, see docs/design.md 9.6): the port
+ * Under a process supervisor (see docs/design.md 9.5): the port
  * comes from --port or $PORT, the extra host names from CC_HOSTS, the log is
  * JSON Lines when CC_LOG_FORMAT=json. A request that came through another
  * name than loopback (another device) gets the read-only monitor unless
@@ -48,7 +48,7 @@ export function isLocalRequest(req: Request): boolean {
   return !req.headers.get("x-forwarded-for") && !req.headers.get("x-forwarded-host") && !req.headers.get("tailscale-user-login");
 }
 
-/** One log line: JSON Lines under CC_LOG_FORMAT=json (Central Command's log contract), plain text otherwise. */
+/** One log line: JSON Lines under CC_LOG_FORMAT=json (for a supervisor that collects logs), plain text otherwise. */
 export function webLog(level: "info" | "warning" | "error", msg: string, extra: Record<string, unknown> = {}) {
   if (process.env.CC_LOG_FORMAT === "json") console.log(JSON.stringify({ level, logger: "abx.web", msg, ...extra }));
   else (level === "info" ? console.log : console.error)(level === "info" ? msg : `${level}: ${msg}`);

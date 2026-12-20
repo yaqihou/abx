@@ -6,7 +6,7 @@
  *
  * Projects come from the graph file; session addresses from the daemon, asked
  * with a short timeout and never started: completion must not wait or wake abxd.
- * Registered with Central Command: my-apps-cc completions add abx ...
+ * Install: see "Tab completion" in README.md.
  */
 import { api, health } from "./client.ts";
 import { loadGraph, projectNames } from "./graph.ts";
@@ -113,7 +113,7 @@ export const TREE: Node = {
       subs: {
         start: { desc: "start abxd" },
         stop: { desc: "stop abxd" },
-        status: { desc: "is it running", flags: { shims: "each session's shim", ...json } },
+        status: { desc: "is it running", flags: { shims: "each session's shim", supervisor: "one JSON status document, for a process supervisor", ...json } },
         restart: { desc: "restart abxd" },
         run: { desc: "run in the foreground" },
       },

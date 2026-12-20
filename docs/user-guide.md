@@ -124,7 +124,7 @@ Who works with whom. Projects are pills; their sessions are cards.
   short name) and the dots choose its colour. Both are stored in
   `projects.yaml` (`label`, `hue`), so every tab and every browser shows them.
   The project's real name, taken from its folder, stays its identity. From the
-  terminal: `abx project style <name> --label "Central Command" --hue 220`
+  terminal: `abx project style <name> --label "Billing" --hue 220`
   (`--no-label`, `--no-hue` to clear).
 - **What moves**: a working session has a light running round its card and an
   arc turning round its dot, over a soft glow; a blocked one pulses red; a
@@ -236,7 +236,7 @@ What runs under the hood, for when something looks out of step.
   and build. A process keeps the build it started with, so after an update it
   can be *behind* the build on disk. The daemon moves to a new build by itself
   within seconds, at a quiet moment. The monitor does not: restart it (in
-  Central Command, or stop `abx web` and start it again).
+  the supervisor that runs it, or stop `abx web` and start it again).
 - **Shims**: one small helper process per session, started by its harness; it
   connects the session to the daemon and ends with the session. The table
   shows the agent's and the shim's process ids, how long the shim has run,
@@ -275,17 +275,19 @@ in force for the current tab.
 | `B` | Desk lines on or off (Graph, when there are desks) |
 | `R` | Lay the graph out again (Graph) |
 
-## From other devices, and Central Command
+## From other devices, and under a supervisor
 
-`abx web` listens on this machine only. When Central Command runs it, the
-monitor is also reachable from your other devices under the machine's tailnet
-name. There it is **read-only**: you see everything, but relations, names,
+`abx web` listens on this machine only. When a supervisor runs it and passes
+extra host names in `CC_HOSTS` (for example the machine's tailnet name), the
+monitor is also reachable from your other devices under those names. There it
+is **read-only**: you see everything, but relations, names,
 ending a helper and raising a terminal work only in a browser on the machine
 itself. Start it with `--remote-edit` to allow edits from other devices too.
 
-Central Command shows ABX twice: the monitor as an app (start, stop, logs),
-and the daemon as a service (running or not, sessions, messages). The daemon
-is not started or stopped from there: the first agent session starts it.
+A supervisor shows ABX twice: the monitor as an app (start, stop, logs), and
+the daemon as a service it watches with `abx daemon status --supervisor`
+(running or not, sessions, messages). The daemon is not started or stopped
+from there: the first agent session starts it.
 
 ## Where the data lives
 

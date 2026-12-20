@@ -27,7 +27,7 @@ bun test
 3. Replace the binary the way the build does (`cp abx abx.new && mv -f abx.new abx`): `abx daemon status` says "BEHIND … restarting shortly", then shows a new pid on the new build; `--shims` shows both shims connected again; one `daemon run` process; the lock holds its pid.
 4. Replace it with a script that exits 1: the daemon stays and says the build on disk does not run. Put a good binary back: it restarts.
 5. `abx daemon restart` five times with the shims attached: always one daemon.
-6. With `ABX_AUTO_RESTART=0` (and no shims, which would start a daemon without it): the daemon reports "BEHIND" and Central Command's summary starts with "Restart needed".
+6. With `ABX_AUTO_RESTART=0` (and no shims, which would start a daemon without it): the daemon reports "BEHIND" and `abx daemon status --supervisor` gives a summary that starts with "Restart needed".
 7. `abx web --no-daemon --port <p>` from the same binary: the System tab shows both cards "behind" and the header chip.
 
 Done on 2026-12-15, all seven as described; no console errors in Chrome.

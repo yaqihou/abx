@@ -51,7 +51,7 @@ function render() {
     : d.stale ? (d.auto_restart ? `A newer build is on disk (${esc(stamp(d.disk_built))}). It moves to it by itself: ${esc(d.restart_note || "at the next quiet moment")}.` : `A newer build is on disk (${esc(stamp(d.disk_built))}). ${esc(cap(d.restart_note || "run abx daemon restart"))}.`)
     : d.build !== "source" && w.build !== "source" && d.build !== w.build && !w.stale ? "The daemon and this monitor run different builds. Run <code>abx daemon restart</code>."
     : "";
-  const wnote = w.stale ? `A newer build is on disk (${esc(stamp(w.disk_built))}); this monitor still serves the older page. Restart it: ${w.supervised ? "in Central Command (<code>my-apps-cc restart abx</code>)" : "stop <code>abx web</code> and start it again"}.` : "";
+  const wnote = w.stale ? `A newer build is on disk (${esc(stamp(w.disk_built))}); this monitor still serves the older page. Restart it: ${w.supervised ? "in the supervisor that runs it" : "stop <code>abx web</code> and start it again"}.` : "";
   const cards = `<div class="syscards">
     ${card("Daemon", "The broker: messages, sessions, the graph. One per instance.", d, d ? [
       ["pid", mono(d.pid)], ["up", `${esc(up(d.started))} <span class="faint">since ${esc(stamp(d.started))}</span>`], ["version", esc(d.version)],
@@ -61,7 +61,7 @@ function render() {
     ] : [], dnote)}
     ${card("Monitor", "abx web: this page. It only reads from the daemon and passes your edits on.", w, [
       ["pid", mono(w.pid)], ["up", `${esc(up(w.started))} <span class="faint">since ${esc(stamp(w.started))}</span>`], ["version", esc(w.version)],
-      ["build", w.built ? esc(stamp(w.built)) : esc(w.build ?? "—")], ["run by", w.supervised ? "a supervisor (Central Command)" : "a terminal"],
+      ["build", w.built ? esc(stamp(w.built)) : esc(w.build ?? "—")], ["run by", w.supervised ? "a supervisor" : "a terminal"],
     ], wnote)}</div>`;
 
   const q = query.trim().toLowerCase();
